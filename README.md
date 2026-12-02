@@ -1,0 +1,69 @@
+# NaiConsoles · 本地主控协作台
+
+NaiConsoles 把授权执行包、明确负责人、实际进展、结果验收和组织任务看板接到同一个本地工作流。仓库包含实际主控插件、SQLite 状态机、受控执行与同步依赖，以及原组织看板的便携源码。
+
+**这是需要本机配置的源码包，不是已经运行的后台服务。** 仓库只有明确合成示例，没有真实角色/聊天绑定、任务、运行状态、凭据、业务工程、作品或原工作区历史。`actor` 只是本地责任声明，不是认证。
+
+## 快速开始
+
+下载源码后，在**仓库根目录**执行。运行时只需 Python 标准库；本次验证环境为 Windows / Python 3.14。Node.js 用于可选的 JavaScript 检查，不需要 npm 安装或前端构建。
+
+```powershell
+python -X utf8 -B scripts/configure_local.py --root .
+python -X utf8 -B scripts/configure_local.py --root . --check
+python -X utf8 -B scripts/demo_workflow.py
+python -X utf8 -B web-board/serve.py --port 8768
+```
+
+打开 <http://127.0.0.1:8768/>，按 Ctrl+C 停止。演示脚本只在可丢弃目录内运行“提交→领取→开始→受控写入→报告→读原件→接受”，不会启动模型、调用真实聊天或访问生产任务。看板包含七张明确合成卡，示例不是实际业务。
+
+如果端口已被占用，不要结束未知服务。可改用一个空闲本机端口，例如 `--port 8769`，并在需要提交/读回看板的终端设置：
+
+```powershell
+$env:NAICONSOLES_BOARD_URL = "http://127.0.0.1:8769/api/progress"
+```
+
+首次配置只创建缺失的本机文件，保留已有配置。生成文件位于 `var/config/`、`var/board/` 与 `var/workflow.sqlite3`，均被 Git 忽略。默认角色与派发白名单为空，执行调用上限为零，也不会生成执行授权指针；初始化不等于允许实际执行。
+
+## MCP 入口与本机接线
+
+初始化后，将 **`var/config/control-console.mcp.json`** 作为你的本地 MCP 宿主配置入口；先检查其中 Python 可执行程序与安装根路径。需要指定 Python 时使用 `--python <本机可执行程序路径>`。配置文件只留本机，不提交到 Git。
+
+插件目录不能脱离本仓库的 `tools/` 依赖单独复制后就声称可运行。直接 stdio 启动也可使用：
+
+```powershell
+python -X utf8 -B plugins/control-console/server.py --project-root . --state var/workflow.sqlite3 --board-bindings var/config/board-bindings.json
+```
+
+这条命令等待 MCP 输入，不会自行派业务。协议、CLI 与技能见 [插件说明](plugins/control-console/README.md) 和 [control-console 技能](plugins/control-console/skills/control-console/SKILL.md)。运行数据结构和具名验收见 [执行包约定](docs/ACCEPTANCE.md)。合成包见 [DEMO-001](docs/demo-package.md)。
+
+真实角色与任务接线必须由本机所有者显式填写。看板演示提交见 [看板使用说明](web-board/README.md)；不要用合成 roles 覆盖已填好的本机 roles。
+
+## 代码与数据目录
+
+| 路径 | 内容 |
+| --- | --- |
+| `plugins/control-console/` | MCP、CLI、精确派发、看板同步与读回、执行控制、技能 |
+| `tools/workflow-runtime/` | 状态机、事件/依赖、暂停与断点、受控执行与原生入口 |
+| `tools/workflow-quality/` | 插件实际依赖的有限协调读取工具 |
+| `web-board/` | 服务/提交/API、六类与待核派生规则、项目与负责人筛选、合成示例 |
+| `config/*.example.json` | 明确合成模板，不是生产配置 |
+| `var/` | 本机配置、SQLite、报告、收件箱、证据与锁；不进入发布 |
+
+看板证据查看限制为其 `examples/evidence/`，不会把任意本机文件暴露给网页。真实证据查看与访问控制需按你的环境明确接线。
+
+## 状态、验收与授权边界
+
+看板提供未开始、进行中、受阻、待验收、已完成、已停止；缺证或冲突显示状态待核。执行状态、验收结论和授权停止分别保留，分类只是派生展示。领取、排队、报告结束或文件存在不单独证明实际推进或接受。工作流原接受者读原件后接受，工具不代替业务判断。
+
+默认配置不会建立聊天、长期岗位、心跳或后台执行。派发需要显式任务白名单、当前线程数据库和本地 Codex 接口；原生执行还需要所有者配置 `.codex/workflow-execution.json`、匹配的非空任务绑定与可用的 Codex app-server。宿主/API兼容与授权要在本机验证。未配置时返回空闲或未配置，不自动放开保护。
+
+独立私有反馈采集服务未随包提供，其入口明确返回未配置。模型服务、账号凭据、原生线程访问、第三方业务接口均不预配置。本机网页没有用户登录认证，只供可信本机 loopback 使用；本次没有公网部署或网站发布。
+
+## 验证与限制
+
+本次检查源码的 Python/JavaScript/JSON、配置初始化与保持、合成状态机闭环、看板单测和临时 loopback API 提交/读回。精确命令和覆盖见 [验证说明](docs/VALIDATION.md)。合成夹具只证明覆盖项，不代表真实模型调用、现有聊天唤醒、业务工程、跨平台或产品接受已经通过。
+
+发布不包含原日志、SQLite、receipt、真实绑定、私聊群聊、长期记忆或原 Git 父历史；`var/` 和本机配置不能因被忽略就视为已经安全审查，发布仍须按显式文件清单检查。
+
+尚未指定项目开源许可证；仓库可访问不等于额外许可授权。随包第三方组件的来源和许可文本保留在 `web-board/vendor/`，其独立许可不被此声明替代。

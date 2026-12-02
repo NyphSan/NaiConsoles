@@ -1,0 +1,683 @@
+"""Local stdio MCP adapter for the existing CodexTeam workflow metadata state machine."""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any, Callable
+
+from board_sync import BoardSync, BoardSyncError
+from board_readback import BoardReadback
+from thread_dispatch import DispatchError, ThreadDispatch
+
+
+MAX_LINE_BYTES = 1_048_576
+MAX_TEXT = 4096
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("module_unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class SafeInputError(ValueError):
+    pass
+
+
+class ControlConsole:
+    def __init__(self, project_root: Path, state_path: Path, board_bindings_path: Path | None = None,
+                 board_roles_path: Path | None = None, board_cli_path: Path | None = None,
+                 dispatch_bindings_path: Path | None = None, thread_db_path: Path | None = None,
+                 codex_path: Path | None = None):
+        self.project_root = project_root.resolve(strict=True)
+        if not self.project_root.is_dir():
+            raise SafeInputError("project_root_invalid")
+        self.state_path = self._contained(state_path, "state", must_exist=False)
+        if not self.state_path.parent.is_dir():
+            raise SafeInputError("state_parent_missing")
+        # The plugin may be copied into a local marketplace cache. Source modules
+        # remain owned by the explicitly configured project root.
+        root = self.project_root
+        self.workflow_runtime = _load_module("control_console_workflow_runtime", root / "tools/workflow-runtime/workflow_runtime.py")
+        self.delta_helper = _load_module("control_console_coordination_delta", root / "tools/workflow-quality/read_coordination_delta.py")
+        self.workflow = self.workflow_runtime.Workflow(self.state_path)
+        configured_bindings = board_bindings_path or root / "var/config/board-bindings.json"
+        self.board_bindings_path = self._contained(configured_bindings, "board_bindings", must_exist=False)
+        configured_roles = self._contained(board_roles_path or root / "var/board/roles.json", "board_roles", must_exist=False)
+        configured_cli = self._contained(board_cli_path or root / "web-board/submit_progress.py", "board_cli", must_exist=False)
+        self.board_sync = BoardSync(root, self.board_bindings_path,
+            roles_path=configured_roles, cli_path=configured_cli)
+        self.board_readback = BoardReadback()
+        configured_dispatch = self._contained(dispatch_bindings_path or root / "var/config/dispatch-bindings.json",
+            "dispatch_bindings", must_exist=False)
+        explicit_thread_db = Path(thread_db_path).expanduser().resolve() if thread_db_path is not None else None
+        explicit_codex = Path(codex_path).expanduser().resolve() if codex_path is not None else None
+        self.thread_dispatch = ThreadDispatch(root, bindings_path=configured_dispatch,
+            thread_db=explicit_thread_db, codex_path=explicit_codex)
+
+    def _contained(self, raw: str | os.PathLike[str], field: str, *, must_exist: bool = True) -> Path:
+        try:
+            path = Path(raw).expanduser()
+            if not path.is_absolute():
+                path = self.project_root / path
+            resolved = path.resolve(strict=must_exist)
+            resolved.relative_to(self.project_root)
+        except (OSError, RuntimeError, ValueError):
+            raise SafeInputError(f"{field}_outside_or_invalid") from None
+        if must_exist and not resolved.exists():
+            raise SafeInputError(f"{field}_missing")
+        return resolved
+
+    @staticmethod
+    def _string(value: Any, field: str, *, max_len: int = MAX_TEXT) -> str:
+        if not isinstance(value, str) or not value.strip() or len(value) > max_len:
+            raise SafeInputError(f"{field}_invalid")
+        return value.strip()
+
+    @staticmethod
+    def _exact_keys(value: Any, allowed: set[str], required: set[str], field: str) -> dict[str, Any]:
+        if not isinstance(value, dict) or set(value) - allowed or required - set(value):
+            raise SafeInputError(f"{field}_invalid_shape")
+        return value
+
+    def submit(self, args: dict[str, Any]) -> dict[str, Any]:
+        contract = args["contract"]
+        required = {"task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref"}
+        self._exact_keys(contract, required, required, "contract")
+        root = self._contained(contract["artifact_root"], "artifact_root")
+        package_ref = self._string(contract["package_ref"], "package_ref")
+        ref_path = package_ref.split("#", 1)[0]
+        if not ref_path:
+            raise SafeInputError("package_ref_invalid")
+        self._contained(ref_path, "package_ref")
+        payload = dict(contract)
+        payload["artifact_root"] = str(root)
+        return self.workflow.submit(payload)
+
+    def submit_package(self, args: dict[str, Any]) -> dict[str, Any]:
+        contract = args["contract"]
+        required = {"task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref", "package_spec"}
+        self._exact_keys(contract, required, required, "contract")
+        root = self._contained(contract["artifact_root"], "artifact_root")
+        package_ref = self._string(contract["package_ref"], "package_ref")
+        ref_path = package_ref.split("#", 1)[0]
+        if not ref_path:
+            raise SafeInputError("package_ref_invalid")
+        self._contained(ref_path, "package_ref")
+        payload = dict(contract)
+        payload["artifact_root"] = str(root)
+        return self.workflow.submit_package(payload, self._string(args["actor"], "actor"))
+
+    def claim(self, args: dict[str, Any]) -> dict[str, Any]:
+        task_id = self._string(args["task_id"], "task_id")
+        actor = self._string(args["actor"], "actor")
+        lease_seconds = args.get("lease_seconds", 900)
+        if type(lease_seconds) is not int or not 1 <= lease_seconds <= 86400:
+            raise SafeInputError("lease_seconds_invalid")
+        return self.workflow.claim(actor, lease_seconds, task_id=task_id)
+
+    def set_execution_authorization(self, args: dict[str, Any]) -> dict[str, Any]:
+        decision = self.workflow.set_execution_authorization(
+            self._string(args["task_id"], "task_id"), self._string(args["actor"], "actor"),
+            self._string(args["decision"], "decision"), self._string(args["scope_version"], "scope_version"),
+            args["package_generation"], self._string(args["reason"], "reason"))
+        return decision
+
+    def execution_authorization(self, args: dict[str, Any]) -> dict[str, Any]:
+        generation = args["package_generation"]
+        if type(generation) is not int or generation < 1:
+            raise SafeInputError("package_generation_invalid")
+        operation = args.get("operation", "write")
+        if operation not in ("claim", "start", "write", "checkpoint", "report", "block"):
+            raise SafeInputError("operation_invalid")
+        return self.workflow.execution_authorization(
+            self._string(args["task_id"], "task_id"), self._string(args["scope_version"], "scope_version"),
+            generation, self._string(args["actor"], "actor"),
+            self._string(args["claim_token"], "claim_token") if args.get("claim_token") is not None else None,
+            operation)
+
+    def set_entry_requirements(self, args: dict[str, Any]) -> dict[str, Any]:
+        generation = args.get("package_generation")
+        if type(generation) is not int or generation < 1:
+            raise SafeInputError("package_generation_invalid")
+        return self.workflow.set_entry_requirements(
+            self._string(args["task_id"], "task_id"), self._string(args["actor"], "actor"),
+            self._string(args["scope_version"], "scope_version"), generation, args["requirements"])
+
+    def write_artifact(self, args: dict[str, Any]) -> dict[str, Any]:
+        generation = args.get("package_generation")
+        if type(generation) is not int or generation < 1:
+            raise SafeInputError("package_generation_invalid")
+        content = args.get("content")
+        if not isinstance(content, str) or len(content) > 1_048_576:
+            raise SafeInputError("content_invalid")
+        return self.workflow.write_artifact(
+            self._string(args["task_id"], "task_id"), self._string(args["actor"], "actor"),
+            self._string(args["claim_token"], "claim_token"),
+            self._string(args["scope_version"], "scope_version"), generation,
+            self._string(args["artifact_path"], "artifact_path"),
+            content)
+
+    def original_entry_readback(self, args: dict[str, Any]) -> dict[str, Any]:
+        generation = args.get("package_generation")
+        if type(generation) is not int or generation < 1:
+            raise SafeInputError("package_generation_invalid")
+        return self.workflow.original_entry_readback(
+            self._string(args["task_id"], "task_id"), self._string(args["actor"], "actor"),
+            self._string(args["scope_version"], "scope_version"), generation,
+            self._string(args["evidence_type"], "evidence_type"),
+            self._string(args["artifact_path"], "artifact_path"))
+
+    def checkpoint(self, args: dict[str, Any]) -> dict[str, Any]:
+        generation = args["package_generation"]
+        if type(generation) is not int or generation < 1:
+            raise SafeInputError("package_generation_invalid")
+        artifacts = args["artifacts"]
+        if not isinstance(artifacts, list):
+            raise SafeInputError("artifacts_invalid")
+        return self.workflow.checkpoint(
+            self._string(args["task_id"], "task_id"), self._string(args["actor"], "actor"),
+            self._string(args["claim_token"], "claim_token"), self._string(args["scope_version"], "scope_version"),
+            generation, self._string(args["action"], "action"), self._string(args["evidence"], "evidence"),
+            self._string(args["next_action"], "next_action"), artifacts)
+
+    def execution_checkpoint(self, args: dict[str, Any]) -> dict[str, Any]:
+        generation = args["package_generation"]
+        if type(generation) is not int or generation < 1:
+            raise SafeInputError("package_generation_invalid")
+        return self.workflow.execution_checkpoint(self._string(args["task_id"], "task_id"),
+                                                  self._string(args["scope_version"], "scope_version"),
+                                                  generation)
+
+    def start(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.start(self._string(args["task_id"], "task_id"),
+                                   self._string(args["actor"], "actor"),
+                                   self._string(args["claim_token"], "claim_token"))
+
+    def report(self, args: dict[str, Any]) -> dict[str, Any]:
+        result = args["result"]
+        if not isinstance(result, dict):
+            raise SafeInputError("result_invalid")
+        return self.workflow.result(self._string(args["task_id"], "task_id"),
+                                    self._string(args["actor"], "actor"),
+                                    self._string(args["claim_token"], "claim_token"), result)
+
+    def accept(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.accept(self._string(args["task_id"], "task_id"),
+                                    self._string(args["actor"], "actor"),
+                                    self._string(args["decision"], "decision"))
+
+    def reject_result(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.reject_result(self._string(args["task_id"], "task_id"),
+                                           self._string(args["actor"], "actor"),
+                                           self._string(args["reason"], "reason"),
+                                           self._string(args["evidence"], "evidence"),
+                                           self._string(args["next_action"], "next_action"))
+
+    def recover(self, args: dict[str, Any]) -> dict[str, Any]:
+        if type(args["confirm_no_inflight"]) is not bool:
+            raise SafeInputError("confirm_no_inflight_invalid")
+        revoke_active = args.get("revoke_active", False)
+        if type(revoke_active) is not bool:
+            raise SafeInputError("revoke_active_invalid")
+        reason = args.get("reason")
+        if reason is not None:
+            reason = self._string(reason, "reason")
+        if revoke_active and reason is None:
+            raise SafeInputError("active_revocation_reason_required")
+        return self.workflow.recover(self._string(args["task_id"], "task_id"),
+                                     self._string(args["actor"], "actor"), args["confirm_no_inflight"],
+                                     revoke_active, reason)
+
+    def progress(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.progress(self._string(args["task_id"], "task_id"),
+                                      self._string(args["actor"], "actor"),
+                                      self._string(args["claim_token"], "claim_token"),
+                                      self._string(args["action"], "action"),
+                                      self._string(args["evidence"], "evidence"),
+                                      self._string(args["next_action"], "next_action"))
+
+    @staticmethod
+    def _string_list(value: Any, field: str, *, max_items: int = 100) -> list[str]:
+        if not isinstance(value, list) or len(value) > max_items or any(
+                not isinstance(item, str) or not item.strip() or len(item) > MAX_TEXT for item in value):
+            raise SafeInputError(f"{field}_invalid")
+        return [item.strip() for item in value]
+
+    def block(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.block(self._string(args["task_id"], "task_id"),
+                                   self._string(args["actor"], "actor"),
+                                   self._string(args["claim_token"], "claim_token"),
+                                   self._string(args["blocker"], "blocker"),
+                                   self._string(args["evidence"], "evidence"),
+                                   self._string(args["last_valid_action"], "last_valid_action"),
+                                   self._string(args["next_action"], "next_action"))
+
+    def analyze_blocked(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.analyze_blocked(self._string(args["task_id"], "task_id"),
+                                             self._string(args["actor"], "actor"),
+                                             self._string(args["analysis"], "analysis"),
+                                             self._string(args["evidence"], "evidence"),
+                                             self._string(args["disposition"], "disposition"),
+                                             self._string(args["next_action"], "next_action"))
+
+    def revise(self, args: dict[str, Any]) -> dict[str, Any]:
+        spec = args["package_spec"]
+        self._exact_keys(spec, {"goal", "inputs", "acceptance", "write_bounds", "next_action"},
+                         {"goal", "inputs", "acceptance", "write_bounds", "next_action"}, "package_spec")
+        return self.workflow.revise(self._string(args["task_id"], "task_id"),
+                                    self._string(args["actor"], "actor"),
+                                    self._string(args["new_scope_version"], "new_scope_version"), spec)
+
+    def board_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        limit = args.get("limit", 100)
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise SafeInputError("limit_invalid")
+        return self.board_sync.status(self.workflow, limit)
+
+    def board_readback_result(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.board_readback.read(self.workflow, self.board_sync, args.get("task_ids"))
+
+    def board_flush(self, args: dict[str, Any]) -> dict[str, Any]:
+        limit = args.get("limit", 100)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise SafeInputError("limit_invalid")
+        try:
+            return self.board_sync.flush(self.workflow, limit)
+        except BoardSyncError:
+            return {"considered": 0, "results": [], "state": "configuration_error"}
+
+    def board_reconcile(self, args: dict[str, Any]) -> dict[str, Any]:
+        receipt = args.get("receipt")
+        if receipt is not None and not isinstance(receipt, (dict, str)):
+            raise SafeInputError("receipt_invalid")
+        return self.workflow.reconcile_board_publish(
+            self._string(args["handoff_id"], "handoff_id"), self._string(args["owner"], "owner"),
+            self._string(args["outcome"], "outcome"), receipt, self._string(args["evidence"], "evidence"))
+
+    def board_mutation_sync(self, task_id: str) -> dict[str, Any]:
+        try:
+            results = self.board_sync.sync_after_change(self.workflow, task_id)
+            return {"state": "idle" if not results else "processed", "results": results}
+        except BoardSyncError as exc:
+            # The workflow mutation has already committed; transport setup must not
+            # turn it into an apparent business failure.
+            return {"state": "configuration_error", "reason": str(exc)}
+        except Exception:
+            return {"state": "unavailable", "reason": "board_sync_failed_after_workflow_commit"}
+
+    def dispatch_mutation_handoffs(self, task_id: str, actor: str) -> dict[str, Any]:
+        try:
+            return self.thread_dispatch.dispatch_after_change(self.workflow, task_id, actor)
+        except DispatchError as exc:
+            return {"state": "configuration_error", "reason": str(exc), "results": []}
+        except Exception:
+            return {"state": "unavailable", "reason": "dispatch_failed_after_workflow_commit", "results": []}
+
+    def dispatch_flush(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self.thread_dispatch.dispatch_pending(
+                self.workflow, self._string(args["actor"], "actor"))
+        except DispatchError as exc:
+            return {"state": "configuration_error", "reason": str(exc), "results": []}
+        except Exception:
+            return {"state": "unavailable", "reason": "dispatch_unavailable", "results": []}
+
+    def outbox_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        limit = args.get("limit", 100)
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise SafeInputError("limit_invalid")
+        try:
+            scopes: dict[str, set[str]] = {}
+            for binding in self.board_sync.configured_bindings():
+                scopes.setdefault(binding["thread_id"], set()).update(t["task_id"] for t in binding["tasks"])
+            for binding in self.thread_dispatch.bindings():
+                scopes.setdefault(binding.get("recipient", binding["thread_id"]), set()).update(binding["task_ids"])
+        except (BoardSyncError, DispatchError):
+            scopes = {}
+        handoffs = []
+        for recipient, task_ids in sorted(scopes.items()):
+            if task_ids:
+                handoffs.extend(self.workflow.list_handoffs(state="all", recipient=recipient,
+                    task_ids=sorted(task_ids), limit=limit))
+        handoffs.sort(key=lambda row: (row.get("created_at", 0), row.get("handoff_id", "")))
+        return {"handoffs": [{k: row.get(k) for k in ("handoff_id", "event_id", "task_id", "generation",
+                    "scope_version", "recipient", "kind", "state", "created_at", "updated_at")}
+                    for row in handoffs[-limit:]]}
+
+    def _last_recovery(self, db: Any, task_id: str) -> dict[str, Any] | None:
+        row = db.execute("""SELECT event_id,recovered_by,recovered_at,prior_status,recovery_mode,reason
+                            FROM recovery_events WHERE task_id=? ORDER BY event_id DESC LIMIT 1""",
+                         (task_id,)).fetchone()
+        if row is None:
+            return None
+        return {"event_id": row["event_id"], "recovered_by": row["recovered_by"],
+                "recovered_at": row["recovered_at"], "prior_status": row["prior_status"],
+                "mode": row["recovery_mode"], "reason": row["reason"]}
+
+    def status(self, args: dict[str, Any]) -> dict[str, Any]:
+        task_id = self._string(args["task_id"], "task_id")
+        rows = self.workflow.list_tasks("pending")
+        for row in rows:
+            if row["task_id"] == task_id:
+                with closing(self.workflow._connect()) as db:
+                    recovery = self._last_recovery(db, task_id)
+                return {**row, "claim_token_exposed": False, "last_recovery": recovery}
+        # Accepted packages are omitted from the core's pending view.
+        with closing(self.workflow._connect()) as db:
+            row = db.execute("SELECT task_id,status,scope_version,worker,acceptor,dependencies,lease_until FROM tasks WHERE task_id=?",
+                             (task_id,)).fetchone()
+        if row is None:
+            raise SafeInputError("unknown_task_id")
+        with closing(self.workflow._connect()) as db:
+            recovery = self._last_recovery(db, task_id)
+        return {"task_id": row["task_id"], "status": row["status"], "scope_version": row["scope_version"],
+                "worker": row["worker"], "acceptor": row["acceptor"], "dependencies": json.loads(row["dependencies"]),
+                "ready": False, "lease_expired": False, "claim_token_exposed": False, "last_recovery": recovery}
+
+    def coordination_delta(self, args: dict[str, Any]) -> dict[str, Any]:
+        roles = args["roles"]
+        if (not isinstance(roles, list) or not 1 <= len(roles) <= 20
+                or any(not isinstance(role, str) or not role.strip() or len(role) > 120 for role in roles)
+                or len(set(roles)) != len(roles)):
+            raise SafeInputError("roles_invalid")
+        root_value = args.get("root", "var/thread-sync")
+        root = self._contained(root_value, "delta_root")
+        if not root.is_dir():
+            raise SafeInputError("delta_root_invalid")
+        return self.delta_helper.read_delta(root, roles)
+
+    def intake_control(self, args: dict[str, Any]) -> dict[str, Any]:
+        # The legacy feedback collector depends on a separate private service.
+        return {"status": "unconfigured", "reason": "external_feedback_intake_not_in_export"}
+
+    def execution_control(self, args: dict[str, Any]) -> dict[str, Any]:
+        module = _load_module('control_console_execution_control', Path(__file__).with_name('execution_control.py'))
+        try:
+            control = module.ExecutionControl(self.project_root, self.state_path)
+            action = args.get('action', 'status')
+            if action == 'status': return control.status()
+            actor = self._string(args.get('actor'), 'actor', max_len=200)
+            if action == 'start': return control.start(actor)
+            if action == 'stop': return control.request_stop(actor)
+            raise SafeInputError('execution_action_invalid')
+        except module.ExecutionControlError as exc:
+            raise SafeInputError(exc.code) from None
+
+
+TOOL_DEFS = [
+    {"name":"workflow_execution_control", "description":"当前授权指针范围内的确定性执行服务status/start/stop；不接受任意命令或config路径。start只表示进程创建，空闲不调模型，stop不清标记、不恢复暂停业务。",
+     "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","start","stop"],"default":"status"},"actor":{"type":"string","minLength":1}},"additionalProperties":False}},
+    {"name": "intake_control", "description": "查询可选反馈采集入口；独立采集器未随包提供时返回unconfigured。",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "start", "stop"]}, "resume_stopped": {"type": "boolean", "default": False}}, "additionalProperties": False}},
+    {"name": "workflow_submit", "description": "提交一个位于项目授权根内的工作包元数据。Actor是本地断言，不是认证。",
+     "inputSchema": {"type": "object", "properties": {"contract": {"type": "object", "properties": {
+         "task_id": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1},
+         "worker": {"type": "string", "minLength": 1}, "acceptor": {"type": "string", "minLength": 1},
+         "dependencies": {"type": "array", "items": {"type": "string"}}, "artifact_root": {"type": "string", "minLength": 1},
+         "package_ref": {"type": "string", "minLength": 1}}, "required": ["task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref"], "additionalProperties": False}},
+         "required": ["contract"], "additionalProperties": False}},
+    {"name": "workflow_submit_package", "description": "提交结构化工作契约；acceptor须显式确认。运行时校验字段形状，不解析自然语言语义。Actor不是认证。",
+     "inputSchema": {"type": "object", "properties": {"actor": {"type": "string", "minLength": 1}, "contract": {"type": "object", "properties": {
+         "task_id": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1},
+         "worker": {"type": "string", "minLength": 1}, "acceptor": {"type": "string", "minLength": 1},
+         "dependencies": {"type": "array", "items": {"type": "string"}}, "artifact_root": {"type": "string", "minLength": 1},
+         "package_ref": {"type": "string", "minLength": 1}, "package_spec": {"type": "object", "properties": {
+             "goal": {"type": "string", "minLength": 1}, "inputs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+             "acceptance": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+             "write_bounds": {"type": "array", "items": {"type": "string", "minLength": 1}}, "next_action": {"type": "string", "minLength": 1}},
+             "required": ["goal", "inputs", "acceptance", "write_bounds", "next_action"], "additionalProperties": False}},
+         "required": ["task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref", "package_spec"], "additionalProperties": False}},
+         "required": ["actor", "contract"], "additionalProperties": False}},
+    {"name": "workflow_claim", "description": "由指定worker原子领取精确task_id；返回的claim_token须保密。Actor是本地断言，不是认证。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "lease_seconds": {"type": "integer", "minimum": 1, "maximum": 86400}}, "required": ["task_id", "actor"], "additionalProperties": False}},
+    {"name": "workflow_set_execution_authorization", "description": "仅指定acceptor可显式暂停或恢复当前scope/generation；暂停阻止新领取/开始，保留在途结果。Actor为本地断言，不是认证。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "decision": {"type": "string", "enum": ["pause", "resume"]}, "scope_version": {"type": "string", "minLength": 1}, "package_generation": {"type": "integer", "minimum": 1}, "reason": {"type": "string", "minLength": 1}}, "required": ["task_id", "actor", "decision", "scope_version", "package_generation", "reason"], "additionalProperties": False}},
+    {"name": "workflow_execution_authorization", "description": "只读检查当前显式授权、scope/generation、worker与token对精确操作是否仍有效；不返回token。传db事务的同进程调用可用于受控写入前的原子检查。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1}, "package_generation": {"type": "integer", "minimum": 1}, "actor": {"type": "string", "minLength": 1}, "claim_token": {"type": "string", "minLength": 1}, "operation": {"type": "string", "enum": ["claim", "start", "write", "checkpoint", "report", "block"]}}, "required": ["task_id", "scope_version", "package_generation", "actor"], "additionalProperties": False}},
+    {"name": "workflow_set_entry_requirements", "description": "由具名acceptor在当前代首次受控写入/报告前一次声明结构化原入口证据要求；要求按task/scope/generation绑定且不可改写。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1}, "package_generation": {"type": "integer", "minimum": 1}, "requirements": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "object", "properties": {"evidence_type": {"type": "string", "minLength": 1, "maxLength": 120}, "artifact_path": {"type": "string", "minLength": 1}}, "required": ["evidence_type", "artifact_path"], "additionalProperties": False}}}, "required": ["task_id", "actor", "scope_version", "package_generation", "requirements"], "additionalProperties": False}},
+    {"name": "workflow_write_artifact", "description": "在同一SQLite写事务中核验当前scope/generation、claim与pause状态并创建package write_bounds内的新文件；不覆盖。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "claim_token": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1}, "package_generation": {"type": "integer", "minimum": 1}, "artifact_path": {"type": "string", "minLength": 1}, "content": {"type": "string", "maxLength": 1048576}}, "required": ["task_id", "actor", "claim_token", "scope_version", "package_generation", "artifact_path", "content"], "additionalProperties": False}},
+    {"name": "workflow_original_entry_readback", "description": "具名acceptor在真实原入口读取当前result内的匹配artifact并登记本代路径/SHA证据；不能读回未提交或任意文件。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1}, "package_generation": {"type": "integer", "minimum": 1}, "evidence_type": {"type": "string", "minLength": 1, "maxLength": 120}, "artifact_path": {"type": "string", "minLength": 1}}, "required": ["task_id", "actor", "scope_version", "package_generation", "evidence_type", "artifact_path"], "additionalProperties": False}},
+    {"name": "workflow_checkpoint", "description": "worker为当前started包登记有界动作/证据/下一缺口和artifact_root内已存在文件引用；不接受文件内容。暂停时仅保全在途成果。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "claim_token": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1}, "package_generation": {"type": "integer", "minimum": 1}, "action": {"type": "string", "minLength": 1}, "evidence": {"type": "string", "minLength": 1}, "next_action": {"type": "string", "minLength": 1}, "artifacts": {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {"path": {"type": "string", "minLength": 1}}, "required": ["path"], "additionalProperties": False}}}, "required": ["task_id", "actor", "claim_token", "scope_version", "package_generation", "action", "evidence", "next_action", "artifacts"], "additionalProperties": False}},
+    {"name": "workflow_execution_checkpoint", "description": "只读返回同scope/generation最近最多5个进展/断点引用，单次最多20个artifact引用，不读文件正文。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1}, "package_generation": {"type": "integer", "minimum": 1}}, "required": ["task_id", "scope_version", "package_generation"], "additionalProperties": False}},
+    {"name": "workflow_start", "description": "由指定worker开始已领取的精确工作包。Actor是本地断言，不是认证。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "actor": {"type": "string"}, "claim_token": {"type": "string"}}, "required": ["task_id", "actor", "claim_token"], "additionalProperties": False}},
+    {"name": "workflow_report", "description": "由指定worker为精确工作包提交结果；结果本身不构成验收。Actor是本地断言，不是认证。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "actor": {"type": "string"}, "claim_token": {"type": "string"}, "result": {"type": "object"}}, "required": ["task_id", "actor", "claim_token", "result"], "additionalProperties": False}},
+    {"name": "workflow_accept", "description": "仅工作包指定acceptor可记录验收决定。Actor是本地断言，不是认证。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "actor": {"type": "string"}, "decision": {"type": "string", "minLength": 1}}, "required": ["task_id", "actor", "decision"], "additionalProperties": False}},
+    {"name": "workflow_reject_result", "description": "指定acceptor拒绝已提交result并提供理由、证据和接回动作；保留原result，不接受token或执行者身份。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "actor": {"type": "string"}, "reason": {"type": "string", "minLength": 1}, "evidence": {"type": "string", "minLength": 1}, "next_action": {"type": "string", "minLength": 1}}, "required": ["task_id", "actor", "reason", "evidence", "next_action"], "additionalProperties": False}},
+    {"name": "workflow_recover", "description": "仅指定acceptor在确认无worker在途执行后恢复过期包；未过期claimed/running包必须显式设置revoke_active并提供reason。不会自动恢复。Actor是本地断言，不是认证。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "actor": {"type": "string"}, "confirm_no_inflight": {"type": "boolean"}, "revoke_active": {"type": "boolean"}, "reason": {"type": "string", "minLength": 1}}, "required": ["task_id", "actor", "confirm_no_inflight"], "additionalProperties": False}},
+    {"name": "workflow_progress", "description": "worker仅在running包上记录实际动作、证据引用和下一步。claim_token保密。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "actor": {"type": "string"}, "claim_token": {"type": "string"}, "action": {"type": "string", "minLength": 1}, "evidence": {"type": "string", "minLength": 1}, "next_action": {"type": "string", "minLength": 1}}, "required": ["task_id", "actor", "claim_token", "action", "evidence", "next_action"], "additionalProperties": False}},
+    {"name": "workflow_block", "description": "worker提交running包的具体阻塞与证据，交回指定acceptor分析；不自动修改契约。claim_token保密。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "actor": {"type": "string"}, "claim_token": {"type": "string"}, "blocker": {"type": "string", "minLength": 1}, "evidence": {"type": "string", "minLength": 1}, "last_valid_action": {"type": "string", "minLength": 1}, "next_action": {"type": "string", "minLength": 1}}, "required": ["task_id", "actor", "claim_token", "blocker", "evidence", "last_valid_action", "next_action"], "additionalProperties": False}},
+    {"name": "workflow_analyze_blocked", "description": "指定acceptor记录blocked判断与下一步；分析本身不解除阻塞。Actor为本地断言，不是认证。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "actor": {"type": "string"}, "analysis": {"type": "string", "minLength": 1}, "evidence": {"type": "string", "minLength": 1}, "disposition": {"type": "string", "minLength": 1}, "next_action": {"type": "string", "minLength": 1}}, "required": ["task_id", "actor", "analysis", "evidence", "disposition", "next_action"], "additionalProperties": False}},
+    {"name": "workflow_revise", "description": "指定acceptor在分析当前generation后修订原task_id的scope_version与结构化package_spec；其他包字段保持不变。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}, "actor": {"type": "string"}, "new_scope_version": {"type": "string", "minLength": 1}, "package_spec": {"type": "object", "properties": {
+         "goal": {"type": "string", "minLength": 1}, "inputs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+         "acceptance": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+         "write_bounds": {"type": "array", "items": {"type": "string", "minLength": 1}}, "next_action": {"type": "string", "minLength": 1}},
+         "required": ["goal", "inputs", "acceptance", "write_bounds", "next_action"], "additionalProperties": False}},
+         "required": ["task_id", "actor", "new_scope_version", "package_spec"], "additionalProperties": False}},
+    {"name": "workflow_board_status", "description": "只读查看显式看板白名单、未绑定配置及board handoff状态；不返回payload或claim token。",
+     "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
+    {"name": "workflow_board_readback", "description": "只读GET固定本机共享看板API；仅返回当前配置角色/线程绑定和task子集，不返回其他角色卡，也不改任务状态。",
+     "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "additionalProperties": False}},
+    {"name": "workflow_board_flush", "description": "显式派送同库pending board handoff；unknown/sending/submitted/failed不会自动重发。",
+     "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "additionalProperties": False}},
+    {"name": "workflow_board_reconcile", "description": "仅绑定任务的acceptor可用证据归并中断的sending board handoff为submitted或unknown；不重发。",
+     "inputSchema": {"type": "object", "properties": {"handoff_id": {"type": "string", "minLength": 1}, "owner": {"type": "string", "minLength": 1}, "outcome": {"type": "string", "enum": ["submitted", "unknown"]}, "receipt": {"type": ["object", "string", "null"]}, "evidence": {"type": "string", "minLength": 1}}, "required": ["handoff_id", "owner", "outcome", "evidence"], "additionalProperties": False}},
+    {"name": "workflow_dispatch_flush", "description": "显式派送一条精确白名单内当前ready/blocked/result handoff到原线程；queued不是实际执行证据，unknown不重发。Actor为本地断言。",
+     "inputSchema": {"type": "object", "properties": {"actor": {"type": "string", "minLength": 1}}, "required": ["actor"], "additionalProperties": False}},
+    {"name": "workflow_board_list", "description": "读取结构化任务当前投影，不返回claim token。",
+     "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "items": {"type": "string", "minLength": 1}}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
+    {"name": "workflow_outbox_status", "description": "只读查看精确绑定目标的handoff状态；不暴露token、handoff正文或回执载荷。",
+     "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
+    {"name": "workflow_status", "description": "读取精确工作包状态，不返回claim_token。",
+     "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}}, "required": ["task_id"], "additionalProperties": False}},
+    {"name": "coordination_delta", "description": "直接读取现有线程投影delta helper；只读，不标记已读、不轮询或唤醒。",
+     "inputSchema": {"type": "object", "properties": {"roles": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "minLength": 1}}, "root": {"type": "string"}}, "required": ["roles"], "additionalProperties": False}},
+]
+
+
+HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], set[str]]] = {
+    "workflow_execution_control": (ControlConsole.execution_control, {"action", "actor"}, set()),
+    "intake_control": (ControlConsole.intake_control, {"action", "resume_stopped"}, set()),
+    "workflow_submit": (ControlConsole.submit, {"contract"}, {"contract"}),
+    "workflow_submit_package": (ControlConsole.submit_package, {"actor", "contract"}, {"actor", "contract"}),
+    "workflow_claim": (ControlConsole.claim, {"task_id", "actor", "lease_seconds"}, {"task_id", "actor"}),
+    "workflow_set_execution_authorization": (ControlConsole.set_execution_authorization,
+        {"task_id", "actor", "decision", "scope_version", "package_generation", "reason"},
+        {"task_id", "actor", "decision", "scope_version", "package_generation", "reason"}),
+    "workflow_execution_authorization": (ControlConsole.execution_authorization,
+        {"task_id", "scope_version", "package_generation", "actor", "claim_token", "operation"},
+        {"task_id", "scope_version", "package_generation", "actor"}),
+    "workflow_set_entry_requirements": (ControlConsole.set_entry_requirements,
+        {"task_id", "actor", "scope_version", "package_generation", "requirements"},
+        {"task_id", "actor", "scope_version", "package_generation", "requirements"}),
+    "workflow_write_artifact": (ControlConsole.write_artifact,
+        {"task_id", "actor", "claim_token", "scope_version", "package_generation", "artifact_path", "content"},
+        {"task_id", "actor", "claim_token", "scope_version", "package_generation", "artifact_path", "content"}),
+    "workflow_original_entry_readback": (ControlConsole.original_entry_readback,
+        {"task_id", "actor", "scope_version", "package_generation", "evidence_type", "artifact_path"},
+        {"task_id", "actor", "scope_version", "package_generation", "evidence_type", "artifact_path"}),
+    "workflow_checkpoint": (ControlConsole.checkpoint,
+        {"task_id", "actor", "claim_token", "scope_version", "package_generation", "action", "evidence", "next_action", "artifacts"},
+        {"task_id", "actor", "claim_token", "scope_version", "package_generation", "action", "evidence", "next_action", "artifacts"}),
+    "workflow_execution_checkpoint": (ControlConsole.execution_checkpoint,
+        {"task_id", "scope_version", "package_generation"},
+        {"task_id", "scope_version", "package_generation"}),
+    "workflow_start": (ControlConsole.start, {"task_id", "actor", "claim_token"}, {"task_id", "actor", "claim_token"}),
+    "workflow_report": (ControlConsole.report, {"task_id", "actor", "claim_token", "result"}, {"task_id", "actor", "claim_token", "result"}),
+    "workflow_accept": (ControlConsole.accept, {"task_id", "actor", "decision"}, {"task_id", "actor", "decision"}),
+    "workflow_reject_result": (ControlConsole.reject_result, {"task_id", "actor", "reason", "evidence", "next_action"}, {"task_id", "actor", "reason", "evidence", "next_action"}),
+    "workflow_recover": (ControlConsole.recover, {"task_id", "actor", "confirm_no_inflight", "revoke_active", "reason"}, {"task_id", "actor", "confirm_no_inflight"}),
+    "workflow_progress": (ControlConsole.progress, {"task_id", "actor", "claim_token", "action", "evidence", "next_action"}, {"task_id", "actor", "claim_token", "action", "evidence", "next_action"}),
+    "workflow_block": (ControlConsole.block, {"task_id", "actor", "claim_token", "blocker", "evidence", "last_valid_action", "next_action"}, {"task_id", "actor", "claim_token", "blocker", "evidence", "last_valid_action", "next_action"}),
+    "workflow_analyze_blocked": (ControlConsole.analyze_blocked, {"task_id", "actor", "analysis", "evidence", "disposition", "next_action"}, {"task_id", "actor", "analysis", "evidence", "disposition", "next_action"}),
+    "workflow_revise": (ControlConsole.revise, {"task_id", "actor", "new_scope_version", "package_spec"}, {"task_id", "actor", "new_scope_version", "package_spec"}),
+    "workflow_board_status": (ControlConsole.board_status, {"limit"}, set()),
+    "workflow_board_readback": (ControlConsole.board_readback_result, {"task_ids"}, set()),
+    "workflow_board_flush": (ControlConsole.board_flush, {"limit"}, set()),
+    "workflow_board_reconcile": (ControlConsole.board_reconcile, {"handoff_id", "owner", "outcome", "receipt", "evidence"}, {"handoff_id", "owner", "outcome", "evidence"}),
+    "workflow_dispatch_flush": (ControlConsole.dispatch_flush, {"actor"}, {"actor"}),
+    "workflow_board_list": (lambda self, args: self.workflow.list_board(task_ids=args.get("task_ids"), limit=args.get("limit", 100)), {"task_ids", "limit"}, set()),
+    "workflow_outbox_status": (ControlConsole.outbox_status, {"limit"}, set()),
+    "workflow_status": (ControlConsole.status, {"task_id"}, {"task_id"}),
+    "coordination_delta": (ControlConsole.coordination_delta, {"roles", "root"}, {"roles"}),
+}
+
+
+def _tool_error(message: str) -> dict[str, Any]:
+    payload = json.dumps({"error": message}, ensure_ascii=False, separators=(",", ":"))
+    return {"content": [{"type": "text", "text": payload}], "isError": True}
+
+
+def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
+    invalid_request = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+    if not isinstance(request, dict):
+        return invalid_request
+    has_id = "id" in request
+    method = request.get("method")
+    # JSON-RPC notifications never invoke handlers. Only explicitly recognized
+    # MCP notification methods are accepted without an id.
+    if not has_id:
+        if method in {"notifications/initialized", "notifications/cancelled", "notifications/progress"}:
+            return None
+        return invalid_request
+    request_id = request.get("id")
+    # JSON booleans are Python ints, so use exact type checks. Null, arrays,
+    # objects, booleans, and non-integral numbers are invalid ids.
+    if type(request_id) not in (str, int):
+        return invalid_request
+    if request.get("jsonrpc") != "2.0" or not isinstance(method, str):
+        return invalid_request
+    if method in {"notifications/initialized", "notifications/cancelled", "notifications/progress"}:
+        return invalid_request
+    params = request.get("params", {})
+    if not isinstance(params, dict):
+        response = {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": "Invalid params"}}
+        return response if has_id else None
+    if method == "notifications/initialized":
+        return None
+    if method == "ping":
+        response = {"jsonrpc": "2.0", "id": request_id, "result": {}}
+    elif method == "initialize":
+        response = {"jsonrpc": "2.0", "id": request_id, "result": {
+            "protocolVersion": params.get("protocolVersion", "2024-11-05"),
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "codexteam-control-console", "version": "0.4.0"},
+            "instructions": "本机stdio适配器；actor为调用者断言而非认证；工作状态复用原SQLite。执行控制只启动当前显式授权指针绑定的独占消费者，idle不调用模型；无任意shell或业务恢复。"}}
+    elif method == "tools/list":
+        response = {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOL_DEFS}}
+    elif method == "tools/call":
+        name = params.get("name")
+        entry = HANDLERS.get(name) if isinstance(name, str) else None
+        if entry is None:
+            tool_result = _tool_error("unknown_tool")
+        else:
+            handler, allowed, required = entry
+            arguments = params.get("arguments", {})
+            try:
+                if not isinstance(arguments, dict) or set(arguments) - allowed or required - set(arguments):
+                    raise SafeInputError("arguments_invalid_shape")
+                value = handler(console, arguments)
+                if name in {"workflow_submit", "workflow_submit_package", "workflow_claim", "workflow_start",
+                            "workflow_report", "workflow_accept", "workflow_reject_result", "workflow_recover", "workflow_progress",
+                            "workflow_block", "workflow_analyze_blocked", "workflow_revise",
+                            "workflow_set_execution_authorization", "workflow_checkpoint",
+                            "workflow_set_entry_requirements", "workflow_write_artifact",
+                            "workflow_original_entry_readback"}:
+                    task_id = arguments.get("task_id")
+                    if name in {"workflow_submit", "workflow_submit_package"}:
+                        task_id = (arguments.get("contract") or {}).get("task_id")
+                    if isinstance(task_id, str) and isinstance(value, dict):
+                        value = {**value, "board_sync": console.board_mutation_sync(task_id)}
+                        actor = arguments.get("actor")
+                        if isinstance(actor, str) and actor.strip():
+                            value["dispatch"] = console.dispatch_mutation_handoffs(task_id, actor)
+                tool_result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False, separators=(",", ":"))}], "structuredContent": value}
+            except SafeInputError as exc:
+                tool_result = _tool_error(str(exc))
+            except console.workflow_runtime.WorkflowError as exc:
+                # Core messages are stable operation errors but may contain paths or row values.
+                reason = "workflow_rejected" if exc.exit_code in (2, 3) else "workflow_storage_error"
+                tool_result = _tool_error(reason)
+            except (OSError, ValueError, TypeError, KeyError):
+                tool_result = _tool_error("operation_invalid_or_unavailable")
+            except Exception:
+                tool_result = _tool_error("internal_error")
+        response = {"jsonrpc": "2.0", "id": request_id, "result": tool_result}
+    else:
+        response = {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Method not found"}}
+    return response if has_id else None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project-root", required=True)
+    parser.add_argument("--state", required=True, help="explicit local SQLite state file")
+    parser.add_argument("--board-bindings", default="var/config/board-bindings.json")
+    parser.add_argument("--board-roles", default="var/board/roles.json")
+    parser.add_argument("--board-cli", default="web-board/submit_progress.py")
+    parser.add_argument("--dispatch-bindings", default="var/config/dispatch-bindings.json")
+    parser.add_argument("--thread-db", type=Path)
+    parser.add_argument("--codex", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        project_root = Path(args.project_root).expanduser().resolve(strict=True)
+        state_path = Path(args.state).expanduser()
+        if not state_path.is_absolute():
+            state_path = project_root / state_path
+        console = ControlConsole(project_root, state_path, Path(args.board_bindings),
+            Path(args.board_roles), Path(args.board_cli), Path(args.dispatch_bindings),
+            args.thread_db, args.codex)
+    except (OSError, SafeInputError, RuntimeError):
+        print(json.dumps({"error": "startup_configuration_invalid"}), file=sys.stderr, flush=True)
+        return 2
+
+    for raw in sys.stdin.buffer:
+        if len(raw) > MAX_LINE_BYTES:
+            try:
+                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+                sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+                sys.stdout.buffer.flush()
+            except (BrokenPipeError, OSError):
+                return 0
+            continue
+        try:
+            request = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        else:
+            response = _dispatch(console, request)
+        if response is not None:
+            try:
+                # JSON-RPC stdio is UTF-8 even when this Windows host uses a legacy
+                # encoding for the text wrapper.
+                sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+                sys.stdout.buffer.flush()
+            except (BrokenPipeError, OSError):
+                return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

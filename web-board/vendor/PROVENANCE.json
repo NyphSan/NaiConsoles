@@ -1,0 +1,10 @@
+{
+  "project": "https://github.com/riktar/jkanban",
+  "commit": "963cf2031d0f2cf07e5edbe368978f59bb2e30fd",
+  "license": "Apache-2.0",
+  "downloaded_files": [
+    "jkanban.min.js",
+    "jkanban.min.css",
+    "LICENSE-jkanban"
+  ]
+}

@@ -1,0 +1,4 @@
+[
+  {"role": "演示协调员", "thread_id": "demo-thread-a"},
+  {"role": "演示执行者", "thread_id": "demo-thread-b"}
+]

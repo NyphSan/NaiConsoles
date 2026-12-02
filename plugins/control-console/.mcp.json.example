@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "control_console": {
+      "command": "python",
+      "args": [
+        "-X", "utf8", "-B", "${PLUGIN_ROOT}/server.py",
+        "--project-root", "${PLUGIN_ROOT}/../..",
+        "--state", "${PLUGIN_ROOT}/../../var/workflow.sqlite3",
+        "--board-bindings", "${PLUGIN_ROOT}/../../var/config/board-bindings.json",
+        "--board-roles", "${PLUGIN_ROOT}/../../var/board/roles.json",
+        "--board-cli", "${PLUGIN_ROOT}/../../web-board/submit_progress.py",
+        "--dispatch-bindings", "${PLUGIN_ROOT}/../../var/config/dispatch-bindings.json"
+      ],
+      "cwd": "${PLUGIN_ROOT}/../.."
+    }
+  }
+}

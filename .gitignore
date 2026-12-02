@@ -1,0 +1,27 @@
+/var/
+/.scratch/
+**/__pycache__/
+*.py[cod]
+
+# config只发布明确标记的合成模板
+/config/*.json
+!/config/*.example.json
+.vscode/
+.idea/
+
+# 凭据、真实运行数据和本机产物
+.codex/
+.claims/
+*.private.json
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db
+*.log
+*.jsonl
+.env
+.env.*
+!.env.example
+node_modules/
+.DS_Store
+Thumbs.db

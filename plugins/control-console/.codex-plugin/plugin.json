@@ -1,0 +1,14 @@
+{
+  "name": "control-console",
+  "version": "0.5.0",
+  "description": "Local workflow package state, explicit board synchronization, and bounded handoff controls.",
+  "author": { "name": "NaiConsoles contributors" },
+  "mcpServers": "../../var/config/control-console.mcp.json",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "NaiConsoles Control Console",
+    "shortDescription": "Manage explicitly authorized workflow packages",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write"]
+  }
+}

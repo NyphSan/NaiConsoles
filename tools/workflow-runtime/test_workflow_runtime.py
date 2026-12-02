@@ -1,0 +1,388 @@
+import json
+import multiprocessing
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+from workflow_runtime import ContractError, Workflow, WorkflowError
+
+
+def claim_process(state, actor, queue):
+    try:
+        queue.put(Workflow(state).claim(actor, 30))
+    except Exception as exc:  # pragma: no cover - diagnostic from child process
+        queue.put({"error": str(exc)})
+
+
+class WorkflowRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.base = Path(self.temp.name)
+        self.state = str(self.base / "runtime.sqlite3")
+        self.root = self.base / "artifacts"
+        self.root.mkdir()
+        self.wf = Workflow(self.state)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def contract(self, task="A", deps=None, version="v1"):
+        return {"task_id": task, "scope_version": version, "worker": "worker-1", "acceptor": "owner-1",
+                "dependencies": deps or [], "artifact_root": str(self.root), "package_ref": f"WORKLOG#{task}"}
+
+    def claim_and_start(self, task="A"):
+        claim = self.wf.claim("worker-1", 30)
+        self.assertTrue(claim["claimed"])
+        self.wf.start(task, "worker-1", claim["claim_token"])
+        return claim["claim_token"]
+
+    def test_competing_process_claim_is_atomic(self):
+        self.wf.submit(self.contract())
+        ctx = multiprocessing.get_context("spawn")
+        q = ctx.Queue()
+        ps = [ctx.Process(target=claim_process, args=(self.state, "worker-1", q)) for _ in range(2)]
+        for p in ps: p.start()
+        for p in ps: p.join(15)
+        self.assertTrue(all(p.exitcode == 0 for p in ps))
+        replies = [q.get(timeout=3), q.get(timeout=3)]
+        self.assertEqual(sum(bool(r.get("claimed")) for r in replies), 1, replies)
+
+    def test_board_exposes_only_current_generation_progress_event_time(self):
+        self.wf.submit(self.contract())
+        claim = self.wf.claim("worker-1", 30, task_id="A")
+        self.wf.start("A", "worker-1", claim["claim_token"])
+
+        before_progress = self.wf.list_board(["A"])["tasks"][0]
+        self.assertIsNone(before_progress["last_valid_action_at"])
+
+        self.wf.progress("A", "worker-1", claim["claim_token"],
+                         "read the original entry", "entry returned task A", "continue")
+        with closing(sqlite3.connect(self.state)) as db:
+            progress_time = db.execute(
+                "SELECT created_at FROM workflow_events WHERE task_id='A' AND kind='progress' ORDER BY event_seq DESC LIMIT 1"
+            ).fetchone()[0]
+
+        first = self.wf.list_board(["A"])["tasks"][0]
+        second = self.wf.list_board(["A"])["tasks"][0]
+        self.assertEqual(first["last_valid_action_at"], progress_time)
+        self.assertEqual(second["last_valid_action_at"], progress_time)
+
+    def test_board_preserves_pause_reason_and_actor_without_mutating_authorization(self):
+        self.wf.submit(self.contract())
+        self.wf.set_execution_authorization("A", "owner-1", "pause", "v1", 1,
+                                            "master requested a pause")
+        with closing(sqlite3.connect(self.state)) as db:
+            before_events = db.execute(
+                "SELECT COUNT(*) FROM workflow_events WHERE task_id='A'"
+            ).fetchone()[0]
+
+        row = self.wf.list_board(["A"])["tasks"][0]
+        authorization = row["execution_authorization"]
+        self.assertFalse(authorization["authorized"])
+        self.assertEqual(authorization["decision"], "pause")
+        self.assertEqual(authorization["reason"], "master requested a pause")
+        self.assertEqual(authorization["actor"], "owner-1")
+        self.assertEqual(row["status"], "submitted")
+
+        with closing(sqlite3.connect(self.state)) as db:
+            after_events = db.execute(
+                "SELECT COUNT(*) FROM workflow_events WHERE task_id='A'"
+            ).fetchone()[0]
+        self.assertEqual(after_events, before_events)
+
+    def test_claim_can_atomically_target_exact_task(self):
+        self.wf.submit(self.contract("A"))
+        self.wf.submit(self.contract("B"))
+        claim = self.wf.claim("worker-1", 30, task_id="B")
+        self.assertTrue(claim["claimed"])
+        self.assertEqual(claim["task_id"], "B")
+        self.assertEqual([row["task_id"] for row in self.wf.list_tasks("ready")], ["A"])
+        missing = self.wf.claim("worker-1", 30, task_id="missing")
+        self.assertFalse(missing["claimed"])
+        self.assertEqual(missing["task_id"], "missing")
+
+    def test_latest_pause_blocks_ready_and_claim_then_resume_creates_fresh_handoff(self):
+        self.wf.submit_package({**self.contract("A"), "package_spec": {
+            "goal": "g", "inputs": [], "acceptance": ["a"], "write_bounds": [], "next_action": "n"}}, "owner-1")
+        old = self.wf.list_handoffs(state="pending", kind="ready")[0]
+        paused = self.wf.set_execution_authorization("A", "owner-1", "pause", "v1", 1,
+                                                     "explicit owner pause")
+        self.assertFalse(paused["authorized"])
+        self.assertEqual(self.wf.list_tasks("ready"), [])
+        self.assertEqual(self.wf.claim("worker-1", task_id="A")["claimed"], False)
+        self.assertFalse(self.wf.execution_authorization("A", "v1", 1, "worker-1",
+                                                         operation="claim")["allowed"])
+        resumed = self.wf.set_execution_authorization("A", "owner-1", "resume", "v1", 1,
+                                                       "explicit owner resume")
+        self.assertTrue(resumed["authorized"])
+        self.assertNotEqual(resumed["handoff"]["handoff_id"], old["handoff_id"])
+        self.assertEqual(self.wf.reserve_handoff(old["handoff_id"], "dispatcher")["reason"],
+                         "handoff_not_pending")
+        ready = self.wf.list_handoffs(state="pending", kind="ready")
+        self.assertEqual([h["handoff_id"] for h in ready], [resumed["handoff"]["handoff_id"]])
+        self.assertTrue(self.wf.claim("worker-1", task_id="A")["claimed"])
+
+        self.wf.submit(self.contract("B"))
+        unstarted = self.wf.claim("worker-1", task_id="B")
+        self.wf.set_execution_authorization("B", "owner-1", "pause", "v1", 1,
+                                            "pause after claim and before first worker action")
+        with self.assertRaises(WorkflowError):
+            self.wf.start("B", "worker-1", unstarted["claim_token"])
+        self.wf.set_execution_authorization("B", "owner-1", "resume", "v1", 1,
+                                            "explicitly resume current claim")
+        self.assertEqual(self.wf.start("B", "worker-1", unstarted["claim_token"])["status"], "running")
+
+    def test_paused_started_work_can_checkpoint_or_report_but_cannot_write(self):
+        self.wf.submit(self.contract())
+        claim = self.wf.claim("worker-1", task_id="A")
+        token = claim["claim_token"]
+        self.wf.start("A", "worker-1", token)
+        (self.root / "partial.txt").write_text("existing bytes", encoding="utf-8")
+        self.wf.set_execution_authorization("A", "owner-1", "pause", "v1", 1,
+                                            "stop new work; preserve running output")
+        write_check = self.wf.execution_authorization("A", "v1", 1, "worker-1", token, "write")
+        checkpoint_check = self.wf.execution_authorization("A", "v1", 1, "worker-1", token, "checkpoint")
+        self.assertFalse(write_check["allowed"])
+        self.assertTrue(checkpoint_check["allowed"])
+        checkpoint = self.wf.checkpoint("A", "worker-1", token, "v1", 1,
+                                        "stage 1 complete", "partial.txt", "continue at stage 2",
+                                        [{"path": "partial.txt"}])
+        self.assertEqual(checkpoint["checkpoint"]["artifacts"][0]["size"], len("existing bytes"))
+        with self.assertRaises(WorkflowError):
+            self.wf.progress("A", "worker-1", token, "write new code", "new file", "next")
+        (self.root / "final.txt").write_text("finished output", encoding="utf-8")
+        report = self.wf.result("A", "worker-1", token,
+                                {"scope_version": "v1", "summary": "finished already-started work",
+                                 "artifacts": [{"path": "final.txt"}]})
+        self.assertEqual(report["status"], "result")
+
+    def test_execution_authorization_rejects_stale_scope_generation_and_token(self):
+        self.wf.submit(self.contract())
+        self.wf.claim("worker-1", task_id="A")
+        stale = self.wf.execution_authorization("A", "v2", 1, "worker-1", operation="claim")
+        self.assertFalse(stale["allowed"])
+        self.assertEqual(stale["reason"], "stale_scope_or_generation")
+        wrong_generation = self.wf.execution_authorization("A", "v1", 2, "worker-1", operation="claim")
+        self.assertFalse(wrong_generation["allowed"])
+        self.assertEqual(wrong_generation["reason"], "stale_scope_or_generation")
+        invalid_token = self.wf.execution_authorization("A", "v1", 1, "worker-1", "bad-token", "write")
+        self.assertFalse(invalid_token["allowed"])
+        self.assertNotIn("claim_token", invalid_token)
+
+    def test_checkpoint_only_registers_existing_file_and_survives_same_id_recovery(self):
+        self.wf.submit(self.contract())
+        claim = self.wf.claim("worker-1", task_id="A")
+        self.wf.start("A", "worker-1", claim["claim_token"])
+        (self.root / "partial.txt").write_text("kept", encoding="utf-8")
+        with self.assertRaises(ContractError):
+            self.wf.checkpoint("A", "worker-1", claim["claim_token"], "v1", 1,
+                               "partial", "no new content", "continue", [{"path": "missing.py"}])
+        self.wf.checkpoint("A", "worker-1", claim["claim_token"], "v1", 1,
+                           "stage 1", "partial.txt exists", "continue stage 2", [{"path": "partial.txt"}])
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("UPDATE tasks SET lease_until=0 WHERE task_id='A'")
+            db.commit()
+        self.wf.list_tasks("pending")
+        self.wf.recover("A", "owner-1", True)
+        next_claim = self.wf.claim("worker-1", task_id="A")
+        self.assertEqual(next_claim["task_id"], "A")
+        self.assertEqual(next_claim["resume_checkpoint"]["latest"]["next_action"], "continue stage 2")
+        self.assertEqual(next_claim["resume_checkpoint"]["latest"]["artifacts"][0]["size"], 4)
+
+    def test_external_wait_stays_blocked_while_independent_ready_package_advances(self):
+        self.wf.submit(self.contract("WAIT"))
+        waiting_claim = self.wf.claim("worker-1", task_id="WAIT")
+        self.wf.start("WAIT", "worker-1", waiting_claim["claim_token"])
+        self.wf.block("WAIT", "worker-1", waiting_claim["claim_token"],
+                      "waiting for external input", "input not provided", "wait for owner", "resume after input")
+        self.wf.analyze_blocked("WAIT", "owner-1", "external input is still missing",
+                                "source owner has not supplied it", "wait", "resume when source arrives")
+        self.wf.submit(self.contract("INDEPENDENT"))
+        ready = self.wf.list_tasks("ready")
+        self.assertEqual([row["task_id"] for row in ready], ["INDEPENDENT"])
+        next_claim = self.wf.claim("worker-1")
+        self.assertEqual(next_claim["task_id"], "INDEPENDENT")
+        self.assertEqual(self.wf.list_tasks("pending")[0]["status"], "blocked")
+
+    def test_submit_is_idempotent_and_payload_conflicts_reject(self):
+        self.assertFalse(self.wf.submit(self.contract())["idempotent"])
+        self.assertTrue(self.wf.submit(self.contract())["idempotent"])
+        with self.assertRaises(ContractError):
+            self.wf.submit(self.contract(version="v2"))
+
+    def test_result_requires_start_and_acceptance_gates_dependency(self):
+        self.wf.submit(self.contract())
+        self.wf.submit(self.contract("B", ["A"]))
+        self.assertEqual([x["task_id"] for x in self.wf.list_tasks("ready")], ["A"])
+        token = self.wf.claim("worker-1")["claim_token"]
+        with self.assertRaises(WorkflowError):
+            self.wf.result("A", "worker-1", token, {"scope_version": "v1", "summary": "too early"})
+        self.wf.start("A", "worker-1", token)
+        (self.root / "out.txt").write_text("ok", encoding="utf-8")
+        result = self.wf.result("A", "worker-1", token, {"scope_version": "v1", "summary": "done", "artifacts": [{"path": "out.txt"}]})
+        self.assertEqual(result["status"], "result")
+        self.assertEqual(self.wf.list_tasks("ready"), [])
+        with self.assertRaises(ContractError):
+            self.wf.accept("A", "worker-1", "I accept")
+        accepted = self.wf.accept("A", "owner-1", "checked against original package")
+        self.assertFalse(accepted["idempotent"])
+        retry = self.wf.accept("A", "owner-1", "checked against original package")
+        self.assertTrue(retry["idempotent"])
+        self.assertEqual(retry["decision"], "checked against original package")
+        with self.assertRaises(ContractError):
+            self.wf.accept("A", "owner-1", "looks good")
+        reopened = Workflow(self.state)
+        self.assertTrue(reopened.accept("A", "owner-1", "checked against original package")["idempotent"])
+        self.assertEqual([x["task_id"] for x in self.wf.list_tasks("ready")], ["B"])
+
+    def test_legacy_accepted_row_decision_migrates_as_unknown(self):
+        legacy_state = str(self.base / "legacy.sqlite3")
+        with closing(sqlite3.connect(legacy_state)) as db:
+            db.execute("""CREATE TABLE tasks (
+                task_id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL,
+                worker TEXT NOT NULL, acceptor TEXT NOT NULL, scope_version TEXT NOT NULL,
+                artifact_root TEXT NOT NULL, dependencies TEXT NOT NULL, package_ref TEXT NOT NULL,
+                claim_token TEXT, lease_until REAL, claim_generation INTEGER NOT NULL DEFAULT 0,
+                result TEXT, accepted_by TEXT, accepted_at REAL, created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )""")
+            db.execute("""INSERT INTO tasks(task_id,payload,status,worker,acceptor,scope_version,
+                artifact_root,dependencies,package_ref,accepted_by,accepted_at,created_at,updated_at)
+                VALUES('legacy','{}','accepted','worker-1','owner-1','v1',?,?,?, 'owner-1',1,1,1)""",
+                       (str(self.root), "[]", "WORKLOG#legacy"))
+            db.commit()
+        migrated = Workflow(legacy_state)
+        with closing(sqlite3.connect(legacy_state)) as db:
+            decision = db.execute("SELECT acceptance_decision FROM tasks WHERE task_id='legacy'").fetchone()[0]
+        self.assertIsNone(decision)
+        with self.assertRaisesRegex(WorkflowError, "decision is unknown"):
+            migrated.accept("legacy", "owner-1", "assume accepted")
+        with closing(sqlite3.connect(legacy_state)) as db:
+            self.assertIsNone(db.execute("SELECT acceptance_decision FROM tasks WHERE task_id='legacy'").fetchone()[0])
+
+    def test_result_retry_exact_and_conflict(self):
+        self.wf.submit(self.contract())
+        token = self.claim_and_start()
+        result = {"scope_version": "v1", "summary": "done"}
+        self.assertFalse(self.wf.result("A", "worker-1", token, result)["idempotent"])
+        self.assertTrue(self.wf.result("A", "worker-1", token, result)["idempotent"])
+        with self.assertRaises(ContractError):
+            self.wf.result("A", "worker-1", token, {"scope_version": "v1", "summary": "different"})
+
+    def test_reopen_preserves_state_scope_and_old_token_cannot_submit(self):
+        self.wf.submit(self.contract(version="v5"))
+        token = self.wf.claim("worker-1")["claim_token"]
+        reopened = Workflow(self.state)
+        row = reopened.list_tasks("pending")[0]
+        self.assertEqual(row["scope_version"], "v5")
+        reopened.start("A", "worker-1", token)
+        with self.assertRaises(WorkflowError):
+            reopened.result("A", "worker-1", "old-token", {"scope_version": "v5", "summary": "bad"})
+        with self.assertRaises(ContractError):
+            reopened.result("A", "worker-1", token, {"scope_version": "v4", "summary": "stale"})
+
+    def test_expired_claim_requires_owner_recovery_and_old_token_dies(self):
+        self.wf.submit(self.contract())
+        token = self.wf.claim("worker-1", 30)["claim_token"]
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("UPDATE tasks SET lease_until=0 WHERE task_id='A'")
+            db.commit()
+        self.assertEqual(self.wf.list_tasks("pending")[0]["status"], "recovery_required")
+        self.assertFalse(self.wf.claim("worker-1")["claimed"])
+        with self.assertRaises(WorkflowError):
+            self.wf.start("A", "worker-1", token)
+        with self.assertRaises(ContractError):
+            self.wf.recover("A", "worker-1", True)
+        with self.assertRaises(ContractError):
+            self.wf.recover("A", "owner-1", False)
+        self.wf.recover("A", "owner-1", True)
+        new_token = self.wf.claim("worker-1")["claim_token"]
+        self.assertNotEqual(token, new_token)
+        with self.assertRaises(WorkflowError):
+            self.wf.start("A", "worker-1", token)
+
+    def test_owner_can_explicitly_revoke_nonexpired_active_claim_with_reason(self):
+        self.wf.submit(self.contract())
+        first_claim = self.wf.claim("worker-1", 30, task_id="A")
+        token = first_claim["claim_token"]
+        self.wf.start("A", "worker-1", token)
+        with self.assertRaises(ContractError):
+            self.wf.recover("A", "owner-1", True, revoke_active=True)
+        with self.assertRaises(ContractError):
+            self.wf.recover("A", "worker-1", True, revoke_active=True, reason="worker cannot recover own package")
+        with self.assertRaises(ContractError):
+            self.wf.recover("A", "owner-1", False, revoke_active=True, reason="still active")
+        with self.assertRaises(WorkflowError):
+            self.wf.recover("A", "owner-1", True)
+
+        recovered = self.wf.recover("A", "owner-1", True, revoke_active=True,
+                                     reason="worker process exited; no operation remains in flight")
+        self.assertEqual(recovered["status"], "submitted")
+        self.assertEqual(recovered["prior_status"], "running")
+        self.assertEqual(recovered["recovery_mode"], "active_revocation")
+        self.assertEqual(recovered["recovery_reason"], "worker process exited; no operation remains in flight")
+        with self.assertRaises(WorkflowError):
+            self.wf.start("A", "worker-1", token)
+        with self.assertRaises(WorkflowError):
+            self.wf.result("A", "worker-1", token, {"scope_version": "v1", "summary": "stale"})
+
+        next_claim = self.wf.claim("worker-1", 30, task_id="A")
+        self.assertEqual(next_claim["generation"], first_claim["generation"] + 1)
+        self.assertNotEqual(next_claim["claim_token"], token)
+        with closing(sqlite3.connect(self.state)) as db:
+            event = db.execute("SELECT recovered_by,prior_status,recovery_mode,reason FROM recovery_events WHERE task_id='A'").fetchone()
+        self.assertEqual(event, ("owner-1", "running", "active_revocation",
+                                 "worker process exited; no operation remains in flight"))
+
+    def test_artifact_missing_and_escape_rejected(self):
+        self.wf.submit(self.contract())
+        token = self.claim_and_start()
+        with self.assertRaises(ContractError):
+            self.wf.result("A", "worker-1", token, {"scope_version": "v1", "artifacts": [{"path": "missing.txt"}]})
+        outside = self.base / "outside.txt"
+        outside.write_text("secret", encoding="utf-8")
+        with self.assertRaises(ContractError):
+            self.wf.result("A", "worker-1", token, {"scope_version": "v1", "artifacts": [{"path": "../outside.txt"}]})
+
+    def test_pending_and_ready_queries_do_not_change_business_state(self):
+        self.wf.submit(self.contract())
+        with closing(sqlite3.connect(self.state)) as db:
+            before = db.execute("SELECT task_id,status,updated_at FROM tasks").fetchall()
+        self.wf.list_tasks("pending")
+        self.wf.list_tasks("ready")
+        with closing(sqlite3.connect(self.state)) as db:
+            after = db.execute("SELECT task_id,status,updated_at FROM tasks").fetchall()
+        self.assertEqual(before, after)
+
+    def test_cli_executes_real_state_flow_with_documented_exit_codes(self):
+        contract_path = self.base / "contract.json"
+        result_path = self.base / "result.json"
+        contract_path.write_text(json.dumps(self.contract()), encoding="utf-8")
+        (self.root / "cli.txt").write_text("cli artifact", encoding="utf-8")
+        result_path.write_text(json.dumps({"scope_version": "v1", "summary": "returned",
+                                           "artifacts": [{"path": "cli.txt"}]}), encoding="utf-8")
+        script = Path(__file__).with_name("workflow_runtime.py")
+
+        def cli(*args):
+            return subprocess.run([sys.executable, str(script), "--state", self.state, *args],
+                                  capture_output=True, text=True)
+
+        self.assertEqual(cli("submit", "--contract", str(contract_path)).returncode, 0)
+        claim = cli("claim", "--actor", "worker-1")
+        self.assertEqual(claim.returncode, 0, claim.stderr)
+        token = json.loads(claim.stdout)["claim_token"]
+        self.assertEqual(cli("start", "--task-id", "A", "--actor", "worker-1", f"--token={token}").returncode, 0)
+        self.assertEqual(cli("result", "--task-id", "A", "--actor", "worker-1", f"--token={token}",
+                             "--result-file", str(result_path)).returncode, 0)
+        self.assertEqual(cli("accept", "--task-id", "A", "--actor", "owner-1", "--decision", "accepted").returncode, 0)
+        self.assertEqual(json.loads(cli("pending").stdout), [])
+        self.assertEqual(cli("accept", "--task-id", "A", "--actor", "worker-1", "--decision", "spoof").returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

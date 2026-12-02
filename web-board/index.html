@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>NaiConsoles 组织协作看板</title>
+  <link rel="stylesheet" href="vendor/jkanban.min.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="品牌">
+      <a class="brand" href="#main" aria-label="NaiConsoles 组织协作首页">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <span class="brand-copy"><strong>NaiConsoles</strong><small>协作工作台</small></span>
+      </a>
+      <div class="sidebar-label">工作空间</div>
+      <div class="nav-item active"><span class="nav-icon" aria-hidden="true">▦</span>组织任务看板</div>
+      <div class="sidebar-foot"><span class="status-dot"></span>共同进度 · 按需同步</div>
+    </aside>
+
+    <main id="main" class="main-content">
+      <header class="page-header">
+        <div>
+          <div class="eyebrow">组织协作 / 概览</div>
+          <h1>组织任务看板</h1>
+          <p class="intro">各岗位共同同步任务进度；已完成、未完成、验收与问题分别保留。</p>
+        </div>
+          <div class="header-note"><span id="load-dot" class="status-dot"></span><span id="load-status" role="status">读取看板…</span><strong id="updated-date">—</strong></div>
+      </header>
+
+      <section class="summary" id="category-counts" aria-label="任务状态数量">
+        <div class="summary-card"><span class="summary-label">当前范围任务</span><strong id="stat-total">0</strong><span class="summary-caption">组织卡与岗位任务</span></div>
+      </section>
+
+      <section class="board-section" aria-label="任务看板">
+        <div class="board-toolbar">
+          <div><h2>任务进展</h2><p>拖动仅调整本机同列排序；状态与验收来自各自记录。</p></div>
+          <div class="controls">
+            <label class="search-box"><span class="sr-only">搜索任务</span><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索任务、负责人或阶段" autocomplete="off"></label>
+            <label class="select-wrap"><span class="sr-only">按分类筛选</span><select id="status-filter"><option value="all">全部状态</option><option value="not_started">未开始</option><option value="running">进行中</option><option value="blocked">受阻</option><option value="review">待验收</option><option value="completed">已完成</option><option value="stopped">已停止</option><option value="unknown">状态待核</option></select></label>
+            <label class="select-wrap"><span class="sr-only">按项目筛选</span><select id="project-filter"><option value="">所有项目</option></select></label>
+            <label class="select-wrap"><span class="sr-only">按负责人筛选</span><select id="owner-filter"><option value="">所有负责人</option></select></label>
+            <button id="refresh-board" class="button button-secondary" type="button">刷新进度</button>
+            <button id="sync-inbox" class="button button-secondary" type="button">同步收件箱</button><button id="open-import" class="button button-primary" type="button">导入岗位 JSON</button>
+            <small id="sort-state" aria-label="个人排序状态">默认顺序</small><button id="reset-order" class="button button-secondary" type="button">重置排序</button>
+          </div>
+        </div>
+        <section class="coverage-panel" aria-label="岗位覆盖"><div class="coverage-heading"><div><h3>岗位回报覆盖</h3><p id="coverage-summary">岗位进度未加载</p></div><div class="coverage-counts"><span>应收 <b id="coverage-expected">—</b></span><span>已回报 <b id="coverage-reported">—</b></span><span>待回 <b id="coverage-pending">—</b></span></div></div><details class="coverage-details"><summary>展开各岗位覆盖与限制</summary><div id="coverage-roles" class="coverage-roles"></div></details></section>
+        <p id="inbox-sync-feedback" role="status" class="muted-line" hidden></p><div class="board-scroll" id="board-scroll"><div id="kanban" aria-label="任务状态列"></div></div>
+        <p class="empty-state" id="empty-state" hidden>没有符合条件的任务。</p>
+      </section>
+
+      <footer class="page-footer">当前页面使用合成演示数据；岗位进度由本机服务按需刷新。</footer>
+    </main>
+  </div>
+
+  <dialog id="card-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head"><div><span class="dialog-kicker" id="dialog-id"></span><h2 id="dialog-title"></h2></div><button id="dialog-close" class="close-button" type="button" aria-label="关闭详情">×</button></div>
+    <div class="dialog-body" id="dialog-body"></div>
+  </dialog>
+
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <div class="dialog-head"><div><span class="dialog-kicker">本机导入</span><h2 id="import-title">导入岗位进度 JSON</h2></div><button id="import-close" class="close-button" type="button" aria-label="关闭导入窗口">×</button></div>
+    <div class="dialog-body import-body">
+      <p>选择岗位负责人提供的 JSON 文件。内容只提交到当前页面的同源 <code>/api/progress</code>，不会发送到外部服务。</p>
+      <label class="file-picker">选择 JSON 文件<input id="progress-file" type="file" accept="application/json,.json"></label>
+      <p id="file-name" class="muted-line">尚未选择文件</p>
+      <pre id="import-error" class="import-feedback" role="status" hidden></pre>
+      <div class="format-box"><h3>提交格式</h3><pre>{
+  "schema_version": 1,
+  "role": "示例协调员",
+  "thread_id": "demo-thread-a",
+  "report_id": "本次报告唯一 ID",
+  "reported_at": "2026-10-29T12:00:00+08:00",
+  "tasks": [{
+    "id": "岗位内稳定任务 ID（必填）", "title": "任务标题",
+    "goal": "目标", "progress": "已完成工作",
+    "dependencies": [], "blocker": "", "next": "下一步",
+    "state": "进行中",
+    "acceptance": {"state":"未验收", "scope":"验收范围", "acceptor":"负责人", "evidence":[]},
+    "evidence": [], "source_class": "role_self_report"
+  }]
+}</pre></div>
+      <div class="command-box" id="local-command"><h3>本机命令入口</h3><p>也可在此页面对应的看板目录运行本机服务，然后用本地命令提交同一 JSON：</p><code>Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8768/api/progress -ContentType 'application/json' -InFile .\progress.json</code><a href="#local-command">本机命令示例位置</a></div>
+      <div class="import-actions"><button id="submit-progress" class="button button-primary" type="button" disabled>提交到本机看板</button></div>
+    </div>
+  </dialog>
+
+  <script src="board-data.js"></script>
+  <script src="board-state.js"></script>
+  <script src="vendor/jkanban.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
+
+

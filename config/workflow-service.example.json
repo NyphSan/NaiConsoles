@@ -1,0 +1,9 @@
+{
+  "db_path": "../workflow.sqlite3",
+  "bindings": [],
+  "poll_seconds": 5,
+  "max_executor_calls": 0,
+  "health_path": "../health.json",
+  "stop_path": "../stop.json",
+  "lock_path": "../service.lock"
+}

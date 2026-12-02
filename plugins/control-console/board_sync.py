@@ -1,0 +1,383 @@
+"""Thin adapter from the shared workflow projection to the existing local board CLI.
+
+This module never owns task state. Bindings and publication handoffs live in the
+existing workflow SQLite; the JSON binding file is only an explicit task allowlist.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import socket
+import uuid
+from urllib.parse import urlparse
+from typing import Any, Callable
+
+
+class BoardSyncError(ValueError):
+    pass
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _read_bindings(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise BoardSyncError("board_bindings_unavailable") from None
+    if not isinstance(data, dict) or set(data) != {"schema_version", "bindings"} or data["schema_version"] != 1:
+        raise BoardSyncError("board_bindings_invalid_shape")
+    if not isinstance(data["bindings"], list) or len(data["bindings"]) > 32:
+        raise BoardSyncError("board_bindings_invalid_shape")
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in data["bindings"]:
+        if not isinstance(item, dict) or set(item) != {"role", "thread_id", "tasks"}:
+            raise BoardSyncError("board_binding_invalid_shape")
+        role, thread_id = item["role"], item["thread_id"]
+        if not isinstance(role, str) or not role.strip() or len(role) > 120:
+            raise BoardSyncError("board_role_invalid")
+        if not isinstance(thread_id, str) or not thread_id.strip() or len(thread_id) > 128:
+            raise BoardSyncError("board_thread_id_invalid")
+        key = (role, thread_id)
+        if key in seen:
+            raise BoardSyncError("board_binding_duplicate")
+        seen.add(key)
+        tasks = item["tasks"]
+        if not isinstance(tasks, list) or not 1 <= len(tasks) <= 100:
+            raise BoardSyncError("board_tasks_invalid")
+        checked: list[dict[str, str]] = []
+        task_ids: set[str] = set()
+        for task in tasks:
+            if not isinstance(task, dict) or set(task) != {"task_id", "worker", "acceptor"}:
+                raise BoardSyncError("board_task_invalid_shape")
+            for field in ("task_id", "worker", "acceptor"):
+                if not isinstance(task[field], str) or not task[field].strip() or len(task[field]) > 256:
+                    raise BoardSyncError(f"board_{field}_invalid")
+            if task["task_id"] in task_ids or task["worker"] == task["acceptor"]:
+                raise BoardSyncError("board_task_duplicate_or_identity_invalid")
+            task_ids.add(task["task_id"])
+            checked.append({k: task[k].strip() for k in ("task_id", "worker", "acceptor")})
+        out.append({"role": role.strip(), "thread_id": thread_id.strip(), "tasks": checked})
+    return out
+
+
+def _board_state(status: str) -> str:
+    return {
+        "submitted": "待开始",
+        "claimed": "进行中",
+        "running": "进行中",
+        "blocked": "有问题",
+        "recovery_required": "有问题",
+        "result": "已完成",
+        "accepted": "已完成",
+    }.get(status, "未知")
+
+
+def _acceptance(row: dict[str, Any]) -> dict[str, Any]:
+    accepted = row.get("acceptance") or {}
+    state = accepted.get("state")
+    value = {"pending": "未验收", "not_ready": "未验收", "accepted": "已验收", "unknown": "未知",
+             "部分验收": "部分验收", "不适用": "不适用", "未验收": "未验收", "已验收": "已验收"}.get(state, "未知")
+    result = accepted.get("evidence")
+    artifacts = result.get("artifacts", []) if isinstance(result, dict) else []
+    evidence = [{"label": str(item.get("path", "artifact")), "path": str(item.get("path", ""))}
+                for item in artifacts if isinstance(item, dict) and isinstance(item.get("path"), str)]
+    version = accepted.get("scope_version") or row.get("scope_version", "")
+    decision = accepted.get("decision")
+    scope = f"{version}；验收范围：{decision}" if isinstance(decision, str) and decision.strip() else version
+    return {"state": value, "scope": scope, "acceptor": row.get("acceptor", ""), "evidence": evidence}
+
+
+def _uuid_identity(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = value[7:] if value.startswith("thread:") else value
+    try:
+        return str(uuid.UUID(candidate))
+    except (ValueError, AttributeError):
+        return None
+
+
+def _progress_timestamp(value: Any) -> str | None:
+    if value is None:
+        return None
+    if type(value) not in (int, float):
+        return None
+    try:
+        return datetime.fromtimestamp(float(value), timezone.utc).isoformat(
+            timespec="milliseconds").replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _board_task(row: dict[str, Any], bound_role: str = "", bound_thread_id: str = "",
+                role_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    spec = row.get("package_spec") or {}
+    recent = row.get("last_valid_action")
+    blocker = row.get("blocker")
+    progress_parts = []
+    if isinstance(recent, dict):
+        action = recent.get("action")
+        if isinstance(action, str) and action.strip():
+            progress_parts.append(action.strip())
+        refs = recent.get("evidence")
+        if isinstance(refs, list):
+            progress_parts.extend(x for x in refs if isinstance(x, str) and x.strip())
+    elif isinstance(recent, str) and recent.strip():
+        progress_parts.append(recent.strip())
+    analysis = row.get("owner_analysis")
+    if isinstance(analysis, str) and analysis.strip():
+        progress_parts.append("负责人分析：" + analysis.strip())
+    goal = row.get("goal") or spec.get("goal") or "旧包：原始结构化目标未记录"
+    acceptance = _acceptance(row)
+    if row.get("legacy"):
+        acceptance["state"] = "未知"
+    acceptance_evidence = list(acceptance["evidence"])
+    package_ref = row.get("package_ref")
+    if isinstance(package_ref, str) and package_ref.strip():
+        package_path = package_ref.split("#", 1)[0]
+        if package_path:
+            acceptance_evidence.append({"label": "原执行包依据", "path": package_path})
+    worker = row.get("worker", "")
+    worker_uuid = _uuid_identity(worker)
+    owner_role = bound_role
+    owner_thread_id = None
+    if worker_uuid is not None:
+        matches = [item for item in (role_rows or [])
+                   if isinstance(item, dict) and _uuid_identity(item.get("thread_id")) == worker_uuid
+                   and isinstance(item.get("role"), str) and item["role"].strip()]
+        if len(matches) == 1:
+            owner_role = matches[0]["role"]
+            owner_thread_id = worker_uuid
+    return {
+        "id": row["task_id"], "title": goal[:160], "state": _board_state(row.get("status", "")),
+        "acceptance": acceptance, "goal": goal,
+        "progress": "；".join(progress_parts) if progress_parts else "无新的有效进展记录",
+        "dependencies": row.get("dependencies", []),
+        "blocker": blocker if isinstance(blocker, str) else "" if not blocker else _canonical(blocker),
+        "next": row.get("next_action") or spec.get("next_action") or "沿原包记录确认下一步",
+        "evidence": acceptance_evidence,
+        "actual_owner": owner_role or bound_role,
+        **({"actual_owner_thread_id": owner_thread_id} if owner_thread_id else {}),
+        "executor": worker,
+        "progress_at": _progress_timestamp(row.get("last_valid_action_at")),
+        "execution_authorization": row.get("execution_authorization"),
+    }
+
+
+class BoardSync:
+    def __init__(self, project_root: Path, bindings_path: Path,
+                 publish_cli: Callable[[dict[str, Any]], tuple[str, dict[str, Any]] | None] | None = None,
+                 can_publish: Callable[[], bool] | None = None, *,
+                 roles_path: Path | None = None, cli_path: Path | None = None):
+        self.root = project_root.resolve(strict=True)
+        self.bindings_path = bindings_path
+        self.roles_path = (roles_path or self.root / "var/board/roles.json").resolve()
+        self.cli_path = (cli_path or self.root / "web-board/submit_progress.py").resolve()
+        self.publish_cli = publish_cli or self._publish_cli
+        self.can_publish = can_publish or self._can_publish
+
+    def configured_bindings(self) -> list[dict[str, Any]]:
+        return _read_bindings(self.bindings_path)
+
+    @staticmethod
+    def _can_publish() -> bool:
+        # URL selects only a loopback board. A connection probe does not publish.
+        try:
+            parsed = urlparse(os.environ.get("NAICONSOLES_BOARD_URL", "http://127.0.0.1:8768/api/progress"))
+            if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+                return False
+            with socket.create_connection((parsed.hostname, parsed.port or 80), timeout=1):
+                return True
+        except (OSError, ValueError):
+            return False
+
+    def _roles(self) -> dict[tuple[str, str], dict[str, Any]]:
+        try:
+            data = json.loads(self.roles_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raise BoardSyncError("board_roles_unavailable") from None
+        if not isinstance(data, list):
+            raise BoardSyncError("board_roles_invalid")
+        roles: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in data:
+            if isinstance(row, dict) and isinstance(row.get("role"), str) and isinstance(row.get("thread_id"), str):
+                roles[(row["role"], row["thread_id"])] = row
+        return roles
+
+    def _matching_bindings(self, workflow: Any, changed_task_id: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        configured = _read_bindings(self.bindings_path)
+        if not configured:
+            return [], []
+        roles = self._roles()
+        ready: list[dict[str, Any]] = []
+        pending: list[dict[str, Any]] = []
+        for binding in configured:
+            key = (binding["role"], binding["thread_id"])
+            if key not in roles:
+                pending.append({"role": key[0], "thread_id": key[1], "state": "invalid_role_thread"})
+                continue
+            if changed_task_id is not None and all(t["task_id"] != changed_task_id for t in binding["tasks"]):
+                continue
+            ids = [t["task_id"] for t in binding["tasks"]]
+            try:
+                projection = workflow.list_board(task_ids=ids)
+            except Exception:
+                pending.append({"role": key[0], "thread_id": key[1], "state": "projection_unavailable"})
+                continue
+            rows = projection.get("tasks", []) if isinstance(projection, dict) else []
+            actual = {row.get("task_id"): row for row in rows if isinstance(row, dict)}
+            valid = [t for t in binding["tasks"] if t["task_id"] in actual
+                     and actual[t["task_id"]].get("worker") == t["worker"]
+                     and actual[t["task_id"]].get("acceptor") == t["acceptor"]]
+            invalid = [t["task_id"] for t in binding["tasks"] if t["task_id"] not in actual
+                       or t["task_id"] in actual and (actual[t["task_id"]].get("worker") != t["worker"]
+                                                     or actual[t["task_id"]].get("acceptor") != t["acceptor"])]
+            if invalid:
+                pending.append({"role": key[0], "thread_id": key[1], "state": "pending_binding",
+                                "task_ids": invalid})
+            if valid:
+                acceptors = {t["acceptor"] for t in valid}
+                if len(acceptors) != 1:
+                    pending.append({"role": key[0], "thread_id": key[1], "state": "mixed_acceptors"})
+                    continue
+                ready.append({**binding, "tasks": valid, "actor": next(iter(acceptors)),
+                              "rows": [actual[t["task_id"]] for t in valid]})
+        return ready, pending
+
+    def sync_after_change(self, workflow: Any, changed_task_id: str) -> list[dict[str, Any]]:
+        bindings, pending = self._matching_bindings(workflow, changed_task_id)
+        results: list[dict[str, Any]] = [{"state": row["state"], "role": row["role"], "thread_id": row["thread_id"]}
+                                        for row in pending]
+        for binding in bindings:
+            ids = [t["task_id"] for t in binding["tasks"]]
+            workflow.bind_board(binding["role"], binding["thread_id"], ids, binding["actor"])
+            projection = workflow.list_board(task_ids=ids)
+            rows = [row for row in projection["tasks"] if row.get("task_id") in set(ids)]
+            rows.sort(key=lambda row: ids.index(row["task_id"]))
+            roles = list(self._roles().values())
+            board_tasks = [_board_task(row, binding["role"], binding["thread_id"], roles)
+                           for row in rows]
+            latest = max((float(row.get("updated_at", 0)) for row in rows), default=0)
+            reported_at = datetime.fromtimestamp(latest, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            fingerprint = [{"id": row["task_id"], "generation": row.get("package_generation"),
+                            "scope_version": row.get("scope_version"), "status": row.get("status"),
+                            "updated_at": row.get("updated_at")} for row in rows]
+            seed = _canonical({"projection_version": 2, "role": binding["role"],
+                               "thread_id": binding["thread_id"], "fingerprint": fingerprint,
+                               "tasks": board_tasks})
+            report_id = "cc-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
+            payload = {"schema_version": 1, "role": binding["role"], "thread_id": binding["thread_id"],
+                       "report_id": report_id, "reported_at": reported_at,
+                       "coverage_note": "仅同步配置白名单中的本轮治理task；任务状态与验收状态分别投影。",
+                       "tasks": board_tasks}
+            prepared = workflow.prepare_board_publish(report_id, binding["role"], binding["thread_id"],
+                                                       payload, task_ids=ids)
+            results.append(self._publish_handoff(workflow, prepared.get("handoff", prepared)))
+        return results
+
+    def status(self, workflow: Any, limit: int = 100) -> dict[str, Any]:
+        bindings_config = self.configured_bindings()
+        if not bindings_config:
+            return {"status": "unconfigured", "reason": "board_allowlist_empty", "bindings": [],
+                    "configured_pending": [], "handoffs": []}
+        configured = {(row["role"], row["thread_id"]): {task["task_id"] for task in row["tasks"]}
+                      for row in bindings_config}
+        bindings = [row for row in workflow.list_board_bindings()
+                    if (row.get("role"), row.get("thread_id")) in configured
+                    and set(row.get("task_ids", [])).issubset(configured[(row.get("role"), row.get("thread_id"))])]
+        _, pending = self._matching_bindings(workflow)
+        handoffs = []
+        for binding in bindings:
+            handoffs.extend(workflow.list_handoffs(state="all", recipient=binding["thread_id"],
+                kind="board_sync", task_ids=binding["task_ids"], limit=limit))
+        return {"bindings": [{"role": x.get("role"), "thread_id": x.get("thread_id"),
+                              "task_ids": x.get("task_ids", []), "updated_at": x.get("updated_at")}
+                             for x in bindings],
+                "configured_pending": pending,
+                "handoffs": [{k: row.get(k) for k in ("handoff_id", "event_id", "task_id", "generation",
+                    "scope_version", "recipient", "state", "created_at", "updated_at")}
+                    for row in handoffs]}
+
+    def flush(self, workflow: Any, limit: int = 100) -> dict[str, Any]:
+        bindings = self.configured_bindings()
+        if not bindings:
+            return {"state": "unconfigured", "reason": "board_allowlist_empty", "considered": 0, "results": []}
+        handoffs = []
+        for binding in bindings:
+            handoffs.extend(workflow.list_handoffs(state="pending", recipient=binding["thread_id"],
+                kind="board_sync", task_ids=[task["task_id"] for task in binding["tasks"]], limit=1))
+            if handoffs:
+                break
+        sent = [self._publish_handoff(workflow, row) for row in handoffs]
+        # Unknown/sending/submitted/failed are deliberately excluded. Failed records
+        # require a fresh report id; a later real state change creates one.
+        return {"considered": len(handoffs), "results": sent}
+
+    def _publish_handoff(self, workflow: Any, handoff: dict[str, Any]) -> dict[str, Any]:
+        handoff_id = handoff.get("handoff_id")
+        try:
+            if not self.can_publish():
+                return {"handoff_id": handoff_id, "state": "pending", "reason": "board_endpoint_unavailable"}
+        except Exception:
+            return {"handoff_id": handoff_id, "state": "pending", "reason": "board_endpoint_check_failed"}
+        try:
+            reserved = workflow.reserve_board_publish(handoff_id, "control_console_board_publisher")
+        except Exception:
+            return {"handoff_id": handoff_id, "state": "not_reserved"}
+        if not reserved.get("reserved"):
+            return {"handoff_id": handoff_id, "state": reserved.get("state", reserved.get("reason", "unknown"))}
+        handoff = reserved.get("handoff", {})
+        try:
+            outcome, receipt = self.publish_cli(handoff["payload"])
+        except Exception:
+            outcome, receipt = "unknown", {"reason": "publisher_exception"}
+        try:
+            recorded = workflow.record_board_publish(handoff_id, "control_console_board_publisher", outcome, receipt)
+            return {"handoff_id": handoff_id, "state": recorded.get("state", outcome)}
+        except Exception:
+            # The board request may have reached the local service. Keep `sending`
+            # in the durable outbox and never resubmit it automatically.
+            return {"handoff_id": handoff_id, "state": "sending"}
+
+    def _publish_cli(self, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        if not self.cli_path.is_file():
+            return "failed", {"reason": "board_cli_missing"}
+        fd, name = tempfile.mkstemp(prefix="control-console-board-", suffix=".json")
+        path = Path(name)
+        try:
+            with open(fd, "w", encoding="utf-8", closefd=True) as stream:
+                stream.write(_canonical(payload))
+            result = subprocess.run([sys.executable, "-X", "utf8", "-B", str(self.cli_path), "--file", str(path)],
+                                    cwd=str(self.root), capture_output=True, text=True, encoding="utf-8",
+                                    timeout=25, check=False)
+            if result.returncode == 0:
+                try:
+                    reply = json.loads(result.stdout)
+                    code = int(reply.get("status", 200)) if isinstance(reply, dict) else 200
+                except (ValueError, json.JSONDecodeError):
+                    code = 200
+                return "submitted", {"exit_code": result.returncode, "http_status": code}
+            if result.returncode == 1:
+                return "failed", {"exit_code": 1, "reason": "board_rejected"}
+            if result.returncode == 2:
+                return "unknown", {"exit_code": 2, "reason": "board_delivery_unknown"}
+            return "unknown", {"exit_code": result.returncode, "reason": "board_delivery_unknown"}
+        except (OSError, subprocess.TimeoutExpired):
+            # A timeout or broken pipe can occur after the request reached the board.
+            return "unknown", {"reason": "board_delivery_unknown"}
+        finally:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass

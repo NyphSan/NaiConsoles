@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "role": "演示协调员",
+  "thread_id": "demo-thread-a",
+  "report_id": "fixture-report-001",
+  "reported_at": "2026-10-29T01:00:00+08:00",
+  "tasks": [
+    {
+      "id": "DEMO-1",
+      "title": "Fixture task",
+      "state": "进行中",
+      "acceptance": "本岗位报告的验收说明",
+      "goal": "Exercise the role progress contract.",
+      "progress": "A fixture report was prepared.",
+      "dependencies": [],
+      "blocker": "",
+      "next": "Keep the fixture isolated.",
+      "evidence": [{"label": "text-only reference", "path": "../outside-fixture.txt"}]
+    }
+  ]
+}

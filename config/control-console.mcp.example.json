@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "control_console": {
+      "command": "<LOCAL_PYTHON>",
+      "args": ["-X", "utf8", "-B", "<ROOT>/plugins/control-console/server.py", "--project-root", "<ROOT>", "--state", "<ROOT>/var/workflow.sqlite3", "--board-bindings", "<ROOT>/var/config/board-bindings.json", "--board-roles", "<ROOT>/var/board/roles.json", "--board-cli", "<ROOT>/web-board/submit_progress.py", "--dispatch-bindings", "<ROOT>/var/config/dispatch-bindings.json"],
+      "cwd": "<ROOT>"
+    }
+  }
+}
