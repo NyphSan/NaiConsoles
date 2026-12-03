@@ -31,7 +31,13 @@
       </header>
 
       <section class="summary" id="category-counts" aria-label="任务状态数量">
-        <div class="summary-card"><span class="summary-label">当前范围任务</span><strong id="stat-total">0</strong><span class="summary-caption">组织卡与岗位任务</span></div>
+        <div class="summary-card"><span class="summary-label">当前岗位任务</span><strong id="inventory-bound">—</strong><span class="summary-caption">同岗位的同一任务只计一次</span></div>
+        <div class="summary-card"><span class="summary-label">仅在历史中的任务</span><strong id="inventory-historical">—</strong><span class="summary-caption">历史只读，不自动恢复</span></div>
+        <div class="summary-card"><span class="summary-label">旧身份记录</span><strong id="inventory-legacy-records">—</strong><span class="summary-caption">含同一任务的不同身份记录</span></div>
+        <div class="summary-card"><span class="summary-label">同任务旧记录</span><strong id="inventory-duplicate-records">—</strong><span class="summary-caption">这些任务已计入当前任务数</span></div>
+        <div class="summary-card"><span class="summary-label">已知任务总数</span><strong id="inventory-total-known">—</strong><span class="summary-caption">当前绑定 + 仅在历史中的任务</span></div>
+        <div class="summary-card"><span class="summary-label">组织卡</span><strong id="inventory-org">—</strong><span class="summary-caption">不计入岗位任务总数</span></div>
+        <div class="summary-card"><span class="summary-label">当前筛选卡片</span><strong id="stat-total">0</strong><span class="summary-caption">岗位任务与组织卡的筛选结果</span></div>
       </section>
 
       <section class="board-section" aria-label="任务看板">
@@ -42,13 +48,16 @@
             <label class="select-wrap"><span class="sr-only">按分类筛选</span><select id="status-filter"><option value="all">全部状态</option><option value="not_started">未开始</option><option value="running">进行中</option><option value="blocked">受阻</option><option value="review">待验收</option><option value="completed">已完成</option><option value="stopped">已停止</option><option value="unknown">状态待核</option></select></label>
             <label class="select-wrap"><span class="sr-only">按项目筛选</span><select id="project-filter"><option value="">所有项目</option></select></label>
             <label class="select-wrap"><span class="sr-only">按负责人筛选</span><select id="owner-filter"><option value="">所有负责人</option></select></label>
+            <button id="clear-filters" class="button button-secondary" type="button">清除筛选</button>
             <button id="refresh-board" class="button button-secondary" type="button">刷新进度</button>
             <button id="sync-inbox" class="button button-secondary" type="button">同步收件箱</button><button id="open-import" class="button button-primary" type="button">导入岗位 JSON</button>
             <small id="sort-state" aria-label="个人排序状态">默认顺序</small><button id="reset-order" class="button button-secondary" type="button">重置排序</button>
           </div>
         </div>
-        <section class="coverage-panel" aria-label="岗位覆盖"><div class="coverage-heading"><div><h3>岗位回报覆盖</h3><p id="coverage-summary">岗位进度未加载</p></div><div class="coverage-counts"><span>应收 <b id="coverage-expected">—</b></span><span>已回报 <b id="coverage-reported">—</b></span><span>待回 <b id="coverage-pending">—</b></span></div></div><details class="coverage-details"><summary>展开各岗位覆盖与限制</summary><div id="coverage-roles" class="coverage-roles"></div></details></section>
+        <section class="coverage-panel" aria-label="岗位覆盖"><div class="coverage-heading"><div><h3>岗位回报覆盖</h3><p id="coverage-summary">岗位进度未加载</p></div><div class="coverage-counts"><span>应收岗位 <b id="coverage-expected">—</b></span><span>已回报岗位 <b id="coverage-reported">—</b></span><span>待回岗位 <b id="coverage-pending">—</b></span></div></div><details class="coverage-details"><summary>展开各岗位覆盖与限制</summary><div id="coverage-roles" class="coverage-roles"></div></details></section>
+        <p id="filter-summary" class="muted-line" aria-live="polite">当前筛选：全部项目 · 所有负责人 · 全部状态 · 无搜索词</p>
         <p id="inbox-sync-feedback" role="status" class="muted-line" hidden></p><div class="board-scroll" id="board-scroll"><div id="kanban" aria-label="任务状态列"></div></div>
+        <details id="history-panel" class="history-panel"><summary>历史绑定记录 <span id="history-count">（未加载）</span> · 只读检索，不恢复任务</summary><label class="search-box history-search"><span class="sr-only">搜索历史任务</span><span aria-hidden="true">⌕</span><input id="history-search" type="search" placeholder="搜索旧身份任务 ID、岗位或内容" autocomplete="off"></label><div id="history-results" class="history-results"></div></details>
         <p class="empty-state" id="empty-state" hidden>没有符合条件的任务。</p>
       </section>
 

@@ -187,7 +187,7 @@ dialog::backdrop { background: #17221c73; backdrop-filter: blur(2px); }
 .summary{grid-template-columns:repeat(5,minmax(0,1fr))}@media(max-width:960px){.summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 /* Derived workflow categories stay separate from source task facts. */
-.summary{grid-template-columns:repeat(4,minmax(0,1fr))}
+.summary{grid-template-columns:repeat(5,minmax(0,1fr))}
 .category-stat{min-height:82px;padding:12px 14px 10px}
 .category-stat strong{font-size:21px}
 .project-badge{display:inline-flex;align-items:center;max-width:100%;padding:3px 6px;color:#596b78;background:#edf3f6;border-radius:999px;font-size:9px;line-height:1.35;overflow-wrap:anywhere}
@@ -195,6 +195,15 @@ dialog::backdrop { background: #17221c73; backdrop-filter: blur(2px); }
 .lane-heading{display:flex;align-items:center;width:100%;gap:7px}
 .lane-toggle{padding:3px 7px;color:#63716a;background:#fff;border:1px solid #dfe5df;border-radius:6px;font-size:9px;cursor:pointer}
 #kanban .kanban-board.is-collapsed .kanban-drag{display:none}
+.history-panel{margin-top:14px;padding:13px 15px;background:#fff;border:1px solid var(--line);border-radius:9px}
+.history-panel>summary{color:#536b5c;font-size:11px;font-weight:650;cursor:pointer}
+.history-search{width:min(100%,440px);margin-top:12px}
+.history-results{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:7px;margin-top:10px}
+.history-row{display:grid;gap:4px;padding:9px 10px;text-align:left;color:var(--ink);background:#fafbf9;border:1px solid #e6eae5;border-radius:7px;cursor:pointer}
+.history-row strong{font-size:10px;line-height:1.4}
+.history-row span,.history-readonly-note{color:#848e87;font-size:9px}
+.history-row:hover{border-color:#adcbb5;background:#f4f8f3}
+.muted-line{color:#87928a;font-size:10px}
 .classification-reason{margin:9px 0 0;padding-top:7px;color:#859088;border-top:1px solid #f0f2ef;font-size:9px;line-height:1.45}
 .stale-notice{margin:8px 0 0;padding:6px 7px;color:#985e1a;background:#fff4df;border-radius:6px;font-size:9px;line-height:1.4}
 .state-not_started,.state-running{color:#436990;background:#edf4fc}
@@ -206,3 +215,11 @@ dialog::backdrop { background: #17221c73; backdrop-filter: blur(2px); }
 .raw-record summary{color:#536b5c;font-size:11px;cursor:pointer}
 .raw-record pre{max-height:38vh;overflow:auto;padding:11px;color:#46524a;background:#f6f8f5;border-radius:7px;font-size:10px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:960px){.summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Keep quantities readable without pushing active work below a tall metrics wall. */
+#category-counts.summary{gap:8px;margin-top:18px}
+#category-counts .summary-card{min-height:78px;padding:10px 12px 9px}
+#category-counts .summary-card strong{font-size:23px}
+#category-counts .summary-caption{font-size:9px;line-height:1.35}
+@media(max-width:960px) and (min-width:621px){#category-counts.summary{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:620px){#category-counts .summary-card{min-height:74px;padding:9px}}

@@ -78,16 +78,59 @@
     if (ended && !pause) return { id: 'ended', label: '取消/终止·已结束', reason: '原状态或明确授权字段标记取消/终止。' };
     return { id: 'unknown', label: '停止类型待核', reason: pause && ended ? '暂停与取消/终止字段相互冲突。' : '原记录只说明已停止，未提供明确暂停或结束类型。' };
   }
+  function retainedReview(card) {
+    const source = card || {};
+    const review = source.acceptance_review;
+    if (!review || typeof review !== 'object') return null;
+    const current = source.acceptance && typeof source.acceptance === 'object' ? source.acceptance : {};
+    function canonical(value) {
+      if (Array.isArray(value)) return value.map(canonical);
+      if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+      return value;
+    }
+    const defaults = { state: '未知', scope: '', acceptor: '未知', evidence: [] };
+    const signature = value => JSON.stringify(canonical(Object.fromEntries(Object.keys(defaults).map(key => [key, Object.prototype.hasOwnProperty.call(value, key) ? value[key] : defaults[key]]))));
+    return signature(current) === signature(review) ? review : null;
+  }
+  function handoffFor(card) {
+    const source = card || {};
+    if (source._kind === 'history' || explicitStopped(source)) return null;
+    let candidate = null;
+    if (text(source.source_class) === 'board_review') candidate = source.handoff;
+    else {
+      const review = retainedReview(source);
+      candidate = review && review.handoff;
+    }
+    if (!candidate || typeof candidate !== 'object' || typeof candidate.summary !== 'string' || !candidate.summary.trim() || !Array.isArray(candidate.task_ids)) return null;
+    if (!candidate.task_ids.every(id => typeof id === 'string' && id.trim())) return null;
+    return { summary: candidate.summary.trim(), task_ids: candidate.task_ids.map(id => id.trim()) };
+  }
+  function resolveHandoff(card, cards) {
+    const handoff = handoffFor(card);
+    if (!handoff) return null;
+    const current = Array.isArray(cards) ? cards : [];
+    return { handoff: handoff, links: handoff.task_ids.map(id => {
+      const matches = current.filter(item => item && item._kind === 'progress' && String(item.id) === id);
+      return { id: id, matches: matches.map(item => ({ id: item.id, role: item.role, owner: analyze(item).owner,
+        category: classify(item), next: classify(item).id === 'completed' && handoffFor(item) ? handoffFor(item).summary : analyze(item).next })) };
+    }) };
+  }
+  function laneToggleLabel(collapsed, count) {
+    const visibleCount = Number.isFinite(Number(count)) ? Number(count) : 0;
+    return (collapsed ? '展开 · 显示 ' : '折叠 · 隐藏 ') + visibleCount;
+  }
+
   function classify(card) {
     const source = card || {};
     const state = text(first(source, ['state', 'status']));
-    const acceptance = source.acceptance && typeof source.acceptance === 'object' ? source.acceptance : {};
+    const acceptanceReview = retainedReview(source);
+    const acceptance = acceptanceReview || (source.acceptance && typeof source.acceptance === 'object' ? source.acceptance : {});
     const acceptanceState = text(acceptance.state);
     const acceptor = text(acceptance.acceptor);
     const acceptanceEvidence = acceptance.evidence;
     const hasAcceptanceEvidence = Array.isArray(acceptanceEvidence) ? acceptanceEvidence.some(hasContent) : hasContent(acceptanceEvidence);
     const explicitAccepted = acceptanceState === '已验收' || acceptanceState === '验收通过';
-    const isReviewSource = text(source.source_class) === 'board_review';
+    const isReviewSource = text(source.source_class) === 'board_review' || Boolean(acceptanceReview);
     const blocker = first(source, ['blocker', 'blocking_reason', 'waiting_for']);
     const dependencies = first(source, ['wait_for', 'waiting_on', 'dependencies', 'dependency']);
 
@@ -147,5 +190,19 @@
     };
   }
 
-  return { LABELS: LABELS, classify: classify, stopKind: stopKind, inferProject: inferProject, analyze: analyze, lastProgress: lastProgress, isStale: isStale };
+  function summarizeInventory(data, cards) {
+    const inventory = data && data.inventory || {};
+    const progress = Array.isArray(data && data.progress_cards) ? data.progress_cards.reduce((sum, report) => sum + (Array.isArray(report.tasks) ? report.tasks.length : 0), 0) : 0;
+    const historical = Array.isArray(data && data.historical_records) ? data.historical_records : [];
+    return {
+      boundTaskCount: Number.isFinite(inventory.bound_task_count) ? inventory.bound_task_count : progress,
+      historicalUniqueTaskCount: Number.isFinite(inventory.historical_unique_task_count) ? inventory.historical_unique_task_count : new Set(historical.map(row => String(row.role || '') + '\u0000' + String(row.id || ''))).size,
+      historicalRecordCount: Number.isFinite(inventory.historical_record_count) ? inventory.historical_record_count : historical.length,
+      duplicateBoundRecordCount: Number.isFinite(inventory.duplicate_bound_record_count) ? inventory.duplicate_bound_record_count : 0,
+      totalKnownTaskCount: Number.isFinite(inventory.total_known_task_count) ? inventory.total_known_task_count : (Number.isFinite(inventory.bound_task_count) ? inventory.bound_task_count : progress) + (Number.isFinite(inventory.historical_unique_task_count) ? inventory.historical_unique_task_count : 0),
+      organizationCardCount: Array.isArray(cards) ? cards.filter(card => card && card._kind === 'organization').length : 0
+    };
+  }
+
+  return { retainedReview: retainedReview, handoffFor: handoffFor, resolveHandoff: resolveHandoff, laneToggleLabel: laneToggleLabel, LABELS: LABELS, classify: classify, stopKind: stopKind, inferProject: inferProject, analyze: analyze, summarizeInventory: summarizeInventory, lastProgress: lastProgress, isStale: isStale };
 }));

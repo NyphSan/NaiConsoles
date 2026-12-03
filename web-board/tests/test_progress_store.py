@@ -221,5 +221,127 @@ class ProgressStoreTests(unittest.TestCase):
         self.assertEqual(len(list((self.progress / "reports").glob("*.json"))), 1)
 
 
+class BoardInventoryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="inventory-fixture-")
+        self.root = Path(self.tmp.name)
+        self.reports = self.root / "reports"
+        self.reports.mkdir()
+        self.lock = self.root / ".lock"
+        self.thread = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+        self.role = "fixture-role"
+        self.acceptance = {"state": "已验收", "scope": "fixture-scope-v1", "acceptor": "fixture-acceptor", "evidence": ["fixture-evidence"]}
+        self.current_task = {"id": "FIXTURE-1", "title": "Synthetic accepted task", "state": "已完成", "acceptance": dict(self.acceptance), "progress": "结果已交付", "goal": "synthetic", "dependencies": [], "blocker": "", "next": "generic stale next", "evidence": [], "handoff": {"summary": "untrusted self-reported handoff", "task_ids": ["FORGED-ID"]}, "acceptance_review": {"report_id": "forged-self-report"}, "role": self.role, "thread_id": self.thread, "report_id": "current-report", "reported_at": "2026-12-04T00:00:00Z", "source_class": "role_self_report"}
+        base_task = {key: value for key, value in self.current_task.items() if key not in ("role", "thread_id", "report_id", "reported_at", "source_class", "acceptance_review")}
+        original_task = dict(base_task, acceptance={"state": "未验收", "scope": "fixture-scope-v0", "acceptor": "未知", "evidence": []})
+        self.source = {"schema_version": 1, "role": self.role, "thread_id": self.thread, "report_id": "source-report", "reported_at": "2026-12-03T00:00:00Z", "coverage_note": "fixture", "tasks": [original_task]}
+        reviewed_task = dict(base_task, handoff={"summary": "Continue the verified follow-up", "task_ids": ["FIXTURE-NEXT"]}, reviewed_report_id="source-report")
+        self.review = {"schema_version": 1, "role": self.role, "thread_id": self.thread, "report_id": "review-report", "reported_at": "2026-12-03T01:00:00Z", "coverage_note": "fixture review", "source_class": "board_review", "tasks": [reviewed_task]}
+        self.current_report = {"schema_version": 1, "role": self.role, "thread_id": self.thread, "report_id": "current-report", "reported_at": "2026-12-04T00:00:00Z", "coverage_note": "fixture current", "tasks": [base_task]}
+        self.state = {
+            "schema_version": 1,
+            "reports": {
+                "source-report": {"role": self.role, "thread_id": self.thread, "source_class": "role_self_report", "reported_at": "2026-12-03T00:00:00Z", "received_at": "2026-12-03T00:00:01Z"},
+                "review-report": {"role": self.role, "thread_id": self.thread, "source_class": "board_review", "reported_at": "2026-12-03T01:00:00Z", "received_at": "2026-12-03T01:00:01Z"},
+                "current-report": {"role": self.role, "thread_id": self.thread, "source_class": "role_self_report", "reported_at": "2026-12-04T00:00:00Z", "received_at": "2026-12-04T00:00:01Z"},
+            },
+            "role_latest": {self.thread + ":" + self.role: "current-report"},
+            "tasks": {
+                self.thread + ":FIXTURE-1": self.current_task,
+                **{f"old-thread-{index}:FIXTURE-1": {"id": "FIXTURE-1", "role": self.role, "thread_id": f"old-thread-{index}"} for index in range(1, 6)},
+                "old-thread-a:FIXTURE-HIST-A": {"id": "FIXTURE-HIST-A", "role": "old-role", "thread_id": "old-thread-a"},
+                "old-thread-b:FIXTURE-HIST-B": {"id": "FIXTURE-HIST-B", "role": "old-role", "thread_id": "old-thread-b"},
+            },
+        }
+        self._write_report(self.source)
+        self._write_report(self.review)
+        self._write_report(self.current_report)
+        self.patches = [
+            mock.patch.object(store, "PROGRESS_ROOT", self.root),
+            mock.patch.object(store, "REPORTS_ROOT", self.reports),
+            mock.patch.object(store, "LOCK_PATH", self.lock),
+            mock.patch.object(store, "_read_state", side_effect=lambda: json.loads(json.dumps(self.state))),
+            mock.patch.object(store, "_report_path", side_effect=lambda report_id: self.reports / (report_id + ".json")),
+        ]
+        for patcher in self.patches:
+            patcher.start()
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self):
+        for patcher in reversed(self.patches):
+            patcher.stop()
+        self.tmp.cleanup()
+
+    def _write_report(self, report):
+        (self.reports / (report["report_id"] + ".json")).write_text(json.dumps(report), encoding="utf-8")
+
+    def test_current_review_handoff_survives_self_report_role_coverage(self):
+        handoff = {"summary": "Accepted phase continues in explicit next task", "task_ids": ["FIXTURE-NEXT"]}
+        self.review["tasks"][0]["handoff"] = handoff
+        self._write_report(self.review)
+        self.state["tasks"][self.thread + ":FIXTURE-1"] = dict(self.review["tasks"][0], role=self.role, thread_id=self.thread, report_id="review-report", source_class="board_review")
+        result = store.board_progress([{"role": self.role, "thread_id": self.thread}])
+        self.assertEqual(result["progress_cards"][0]["source_class"], "role_self_report")
+        self.assertEqual(result["progress_cards"][0]["tasks"][0]["handoff"], handoff)
+
+    def test_inventory_separates_bound_tasks_old_identity_records_and_unreported_roles(self):
+        roles = [{"role": self.role, "thread_id": self.thread}, {"role": "unreported", "thread_id": "fixture-unreported"}]
+        result = store.board_progress(roles)
+        self.assertEqual(result["inventory"]["bound_task_count"], 1)
+        self.assertEqual(result["inventory"]["historical_unique_task_count"], 2)
+        self.assertEqual(result["inventory"]["historical_record_count"], 7)
+        self.assertEqual(result["inventory"]["duplicate_bound_record_count"], 5)
+        self.assertEqual(result["inventory"]["total_known_task_count"], 3)
+        self.assertEqual(len(result["role_coverage"]), 2)
+        self.assertEqual(result["role_coverage"][1]["state"], "not_reported")
+        self.assertTrue(all(row["history_read_only"] for row in result["historical_records"]))
+
+    def test_server_derived_acceptance_review_survives_exact_same_scope_self_report(self):
+        result = store.board_progress([{"role": self.role, "thread_id": self.thread}])
+        task = result["progress_cards"][0]["tasks"][0]
+        self.assertEqual(task["source_class"], "role_self_report")
+        self.assertEqual(task["acceptance_review"]["report_id"], "review-report")
+        self.assertEqual(task["acceptance_review"]["state"], "已验收")
+        self.assertEqual(task["acceptance_review"]["handoff"], {"summary": "Continue the verified follow-up", "task_ids": ["FIXTURE-NEXT"]})
+        self.assertNotIn("handoff", task)
+
+    def test_latest_matching_review_wins_over_later_different_scope_review(self):
+        newer = json.loads(json.dumps(self.review))
+        newer["report_id"] = "review-newer-other-scope"
+        newer["reported_at"] = "2026-12-03T02:00:00Z"
+        newer["tasks"][0]["acceptance"]["scope"] = "different-scope"
+        self.state["reports"][newer["report_id"]] = {"role": self.role, "thread_id": self.thread, "source_class": "board_review", "reported_at": newer["reported_at"], "received_at": "2026-12-03T02:00:01Z"}
+        self._write_report(newer)
+        result = store.board_progress([{"role": self.role, "thread_id": self.thread}])
+        self.assertEqual(result["progress_cards"][0]["tasks"][0]["acceptance_review"]["report_id"], "review-report")
+
+    def test_a_review_can_reference_another_valid_review(self):
+        later = json.loads(json.dumps(self.review))
+        later["report_id"] = "review-again"
+        later["reported_at"] = "2026-12-03T02:00:00Z"
+        later["tasks"][0]["reviewed_report_id"] = "review-report"
+        self.state["reports"][later["report_id"]] = {"role": self.role, "thread_id": self.thread, "source_class": "board_review", "reported_at": later["reported_at"], "received_at": "2026-12-03T02:00:01Z"}
+        self._write_report(later)
+        result = store.board_progress([{"role": self.role, "thread_id": self.thread}])
+        self.assertEqual(result["progress_cards"][0]["tasks"][0]["acceptance_review"]["report_id"], "review-again")
+
+    def test_self_report_proof_is_ignored_and_acceptance_change_invalidates_review(self):
+        for field, value in (("state", "部分验收"), ("scope", "fixture-scope-v2"), ("acceptor", "other-acceptor"), ("evidence", ["other-evidence"])):
+            with self.subTest(field=field):
+                self.state["tasks"][self.thread + ":FIXTURE-1"]["acceptance"] = dict(self.acceptance, **{field: value})
+                self.current_report["tasks"][0]["acceptance"] = dict(self.acceptance, **{field: value})
+                self._write_report(self.current_report)
+                result = store.board_progress([{"role": self.role, "thread_id": self.thread}])
+                task = result["progress_cards"][0]["tasks"][0]
+                self.assertNotIn("acceptance_review", task)
+
+    def test_review_identity_mismatch_is_rejected(self):
+        self.review["thread_id"] = "some-other-thread"
+        self._write_report(self.review)
+        result = store.board_progress([{"role": self.role, "thread_id": self.thread}])
+        self.assertNotIn("acceptance_review", result["progress_cards"][0]["tasks"][0])
+
+
+
 if __name__ == "__main__":
     unittest.main()

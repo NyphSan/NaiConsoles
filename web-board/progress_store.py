@@ -439,6 +439,7 @@ def board_progress(roles: list[dict[str, str]] | None = None) -> dict[str, Any]:
     reports = state.get("reports", {})
     latest_by_identity = state.get("role_latest", {})
     task_map = state.get("tasks", {})
+    active_identities = {(row["role"], row["thread_id"]) for row in roles}
     coverage = []
     progress_cards = []
     for identity in roles:
@@ -454,4 +455,140 @@ def board_progress(roles: list[dict[str, str]] | None = None) -> dict[str, Any]:
         coverage.append(row)
         if report_id:
             progress_cards.append({"role": role, "thread_id": thread_id, "report_id": report_id, "reported_at": report_meta.get("reported_at"), "received_at": report_meta.get("received_at"), "coverage_note": report_meta.get("coverage_note", ""), "source_class": source_class, "tasks": tasks})
-    return {"role_coverage": coverage, "progress_cards": progress_cards}
+    historical_records = []
+    historical_keys: set[tuple[str, str]] = set()
+    bound_keys = {(task.get("role", ""), task.get("id", "")) for card in progress_cards for task in card["tasks"]}
+    for task in task_map.values():
+        task.pop("acceptance_review", None)
+        if task.get("source_class") != "board_review":
+            task.pop("handoff", None)
+        identity = (task.get("role", ""), task.get("thread_id", ""))
+        if identity in active_identities:
+            continue
+        historical_records.append(dict(task, history_kind="legacy_identity_record", history_read_only=True))
+        historical_keys.add((task.get("role", ""), task.get("id", "")))
+    historical_records.sort(key=lambda row: (row.get("role", ""), row.get("id", ""), row.get("thread_id", "")))
+    acceptance_reviews = _validated_acceptance_reviews(task_map, reports)
+    for report in progress_cards:
+        for task in report["tasks"]:
+            if task.get("source_class") != "board_review":
+                task.pop("handoff", None)
+            review = acceptance_reviews.get((task.get("role", ""), task.get("thread_id", ""), task.get("id", "")))
+            if review and _acceptance_signature(task.get("acceptance", {})) == review["acceptance_signature"]:
+                task["acceptance_review"] = {key: review[key] for key in ("state", "report_id", "reported_at", "received_at", "acceptor", "scope", "evidence")}
+                if review.get("handoff"):
+                    task["acceptance_review"]["handoff"] = review["handoff"]
+    duplicate_bound_records = sum((row.get("role", ""), row.get("id", "")) in bound_keys for row in historical_records)
+    historical_unique_keys = historical_keys - bound_keys
+    inventory = {"bound_task_count": len(bound_keys), "historical_unique_task_count": len(historical_unique_keys),
+                 "historical_record_count": len(historical_records), "duplicate_bound_record_count": duplicate_bound_records,
+                 "total_known_task_count": len(bound_keys | historical_unique_keys)}
+    return {"role_coverage": coverage, "progress_cards": progress_cards,
+            "inventory": inventory, "historical_records": historical_records}
+
+
+def _acceptance_signature(value: Any) -> bytes:
+    acceptance = value if isinstance(value, dict) else {}
+    normalized = {key: acceptance.get(key, default) for key, default in (
+        ("state", "未知"), ("scope", ""), ("acceptor", "未知"), ("evidence", []))}
+    return _canonical(normalized)
+
+
+def _validated_acceptance_reviews(task_map: dict[str, Any], reports: dict[str, Any]) -> dict[tuple[str, str, str], dict[str, Any]]:
+    candidates: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for review_id, meta in reports.items():
+        if meta.get("source_class") != "board_review":
+            continue
+        try:
+            review_report = json.loads(_report_path(review_id).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(review_report, dict):
+            continue
+        if (review_report.get("report_id") != review_id or review_report.get("role") != meta.get("role")
+                or review_report.get("thread_id") != meta.get("thread_id") or review_report.get("source_class") != "board_review"):
+            continue
+        review_tasks = review_report.get("tasks", [])
+        if not isinstance(review_tasks, list):
+            continue
+        for reviewed in review_tasks:
+            if not isinstance(reviewed, dict):
+                continue
+            task_id, source_id = reviewed.get("id"), reviewed.get("reviewed_report_id")
+            source_meta = reports.get(source_id, {})
+            identity = (meta.get("role", ""), meta.get("thread_id", ""), task_id or "")
+            current = task_map.get(identity[1] + ":" + identity[2], {})
+            current_meta = reports.get(current.get("report_id"), {})
+            if (not task_id or source_meta.get("role") != identity[0]
+                    or source_meta.get("thread_id") != identity[1] or current.get("role") != identity[0]
+                    or current.get("thread_id") != identity[1] or current_meta.get("source_class") == "board_review"
+                    or current_meta.get("role") != identity[0] or current_meta.get("thread_id") != identity[1]):
+                continue
+            try:
+                source_report = json.loads(_report_path(source_id).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(source_report, dict):
+                continue
+            if (source_report.get("report_id") != source_id or source_report.get("role") != identity[0]
+                    or source_report.get("thread_id") != identity[1]):
+                continue
+            try:
+                current_report = json.loads(_report_path(current.get("report_id", "")).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(current_report, dict):
+                continue
+            if (current_report.get("report_id") != current.get("report_id") or current_report.get("role") != identity[0]
+                    or current_report.get("thread_id") != identity[1] or current_report.get("source_class") == "board_review"):
+                continue
+            source_tasks, latest_tasks = source_report.get("tasks", []), current_report.get("tasks", [])
+            if not isinstance(source_tasks, list) or not isinstance(latest_tasks, list):
+                continue
+            original = next((row for row in source_tasks if isinstance(row, dict) and row.get("id") == task_id), None)
+            latest = next((row for row in latest_tasks if isinstance(row, dict) and row.get("id") == task_id), None)
+            if original is None or latest is None or _acceptance_signature(latest.get("acceptance", {})) != _acceptance_signature(current.get("acceptance", {})):
+                continue
+            signature = _acceptance_signature(reviewed.get("acceptance", {}))
+            latest_signature = _acceptance_signature(latest.get("acceptance", {}))
+            if signature != latest_signature or signature != _acceptance_signature(current.get("acceptance", {})):
+                continue
+            candidate = {"report_id": review_id, "reported_at": review_report.get("reported_at"),
+                "received_at": meta.get("received_at"), "state": reviewed.get("acceptance", {}).get("state", "未知"),
+                "acceptor": reviewed.get("acceptance", {}).get("acceptor", "未知"),
+                "scope": reviewed.get("acceptance", {}).get("scope", ""),
+                "evidence": reviewed.get("acceptance", {}).get("evidence", []), "acceptance_signature": signature}
+            handoff = _normalize_handoff(reviewed.get("handoff"))
+            if handoff:
+                candidate["handoff"] = handoff
+            candidates.setdefault(identity, []).append(candidate)
+    reviews = {}
+    for identity, rows in candidates.items():
+        rows.sort(key=lambda row: _timestamp_or_min(row.get("reported_at")), reverse=True)
+        reviews[identity] = rows[0]
+    return reviews
+
+
+def _timestamp_or_min(value: Any) -> float:
+    if not isinstance(value, str):
+        return float("-inf")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return float("-inf")
+    return parsed.timestamp() if parsed.tzinfo else float("-inf")
+
+
+def _normalize_handoff(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    summary = value.get("summary")
+    task_ids = value.get("task_ids")
+    if not isinstance(summary, str) or not summary.strip() or not isinstance(task_ids, list):
+        return None
+    normalized_ids = []
+    for task_id in task_ids:
+        if not isinstance(task_id, str) or not task_id.strip():
+            return None
+        normalized_ids.append(task_id.strip())
+    return {"summary": summary.strip(), "task_ids": normalized_ids}
