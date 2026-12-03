@@ -1520,6 +1520,8 @@ class Workflow:
                 db.execute("INSERT INTO workflow_events(event_id,task_id,package_generation,kind,actor,created_at,payload) VALUES(?,NULL,0,?,?,?,?)",
                            (uuid.uuid4().hex, "board_handoff_" + outcome, actor, now,
                             canonical({"handoff_id": handoff_id, "receipt": receipt})))
+            if row["kind"] == "board_sync" and outcome == "submitted":
+                self._supersede_pending_board_snapshots(db, row, actor, now)
             db.commit()
             return {"handoff_id": handoff_id, "state": outcome, "idempotent": False}
         except Exception:
@@ -1527,6 +1529,69 @@ class Workflow:
             raise
         finally:
             db.close()
+
+    @staticmethod
+    def _board_snapshot_task_ids(payload: dict[str, Any]) -> list[str] | None:
+        """Return a complete, internally consistent board task set, or None."""
+        if not isinstance(payload, dict):
+            return None
+        task_ids = payload.get("task_ids")
+        task_refs = payload.get("task_refs")
+        if not isinstance(task_ids, list) or not task_ids \
+                or any(not isinstance(item, str) or not item for item in task_ids) \
+                or len(task_ids) != len(set(task_ids)):
+            return None
+        if not isinstance(task_refs, list) or not task_refs \
+                or any(not isinstance(ref, dict) or not isinstance(ref.get("task_id"), str)
+                       or not ref.get("task_id") for ref in task_refs):
+            return None
+        tasks = payload.get("tasks")
+        if not isinstance(tasks, list) or not tasks \
+                or any(not isinstance(task, dict) or not isinstance(task.get("id"), str)
+                       or not task.get("id") for task in tasks):
+            return None
+        ref_ids = [ref["task_id"] for ref in task_refs]
+        projection_ids = [task["id"] for task in tasks]
+        if len(ref_ids) != len(set(ref_ids)) or set(ref_ids) != set(task_ids) \
+                or len(projection_ids) != len(set(projection_ids)) \
+                or set(projection_ids) != set(task_ids):
+            return None
+        return sorted(task_ids)
+
+    def _supersede_pending_board_snapshots(self, db: sqlite3.Connection, replacement,
+                                           actor: str, now: float) -> None:
+        replacement_payload = json.loads(replacement["payload"])
+        replacement_ids = self._board_snapshot_task_ids(replacement_payload)
+        role = replacement_payload.get("role")
+        thread_id = replacement_payload.get("thread_id")
+        if replacement_ids is None or not isinstance(role, str) or not isinstance(thread_id, str):
+            return
+        rows = db.execute("""SELECT * FROM workflow_handoffs
+                             WHERE kind='board_sync' AND state='pending' AND recipient=? AND created_at<?
+                             ORDER BY created_at, handoff_id""",
+                          (thread_id, replacement["created_at"])).fetchall()
+        for prior in rows:
+            try:
+                prior_payload = json.loads(prior["payload"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            prior_ids = self._board_snapshot_task_ids(prior_payload)
+            if prior_ids != replacement_ids or prior_payload.get("role") != role \
+                    or prior_payload.get("thread_id") != thread_id:
+                continue
+            changed = db.execute("""UPDATE workflow_handoffs
+                                   SET state='superseded',recorded_at=?,updated_at=?
+                                   WHERE handoff_id=? AND kind='board_sync' AND state='pending'""",
+                                 (now, now, prior["handoff_id"])).rowcount
+            if not changed:
+                continue
+            event_payload = {"handoff_id": prior["handoff_id"],
+                             "replacement_handoff_id": replacement["handoff_id"],
+                             "role": role, "thread_id": thread_id,
+                             "task_ids": replacement_ids}
+            db.execute("""INSERT INTO workflow_events(event_id,task_id,package_generation,kind,actor,created_at,payload)
+                          VALUES(?,NULL,0,'board_handoff_superseded',?,?,?)""",
+                       (uuid.uuid4().hex, actor, now, canonical(event_payload)))
 
     def record_handoff(self, handoff_id: str, dispatcher: str, outcome: str,
                        receipt: dict[str, Any] | str | None = None) -> dict[str, Any]:
@@ -1637,6 +1702,8 @@ class Workflow:
                           VALUES(?,NULL,0,'board_publish_reconciled',?,?,?)""",
                        (event_id, owner, now, canonical({"handoff_id": handoff_id, "outcome": outcome,
                                                         "evidence": evidence, "receipt": receipt})))
+            if outcome == "submitted":
+                self._supersede_pending_board_snapshots(db, handoff, owner, now)
             db.commit()
             return {"handoff_id": handoff_id, "state": outcome, "event_id": event_id,
                     "idempotent": False}

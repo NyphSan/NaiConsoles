@@ -359,6 +359,135 @@ class WorkflowRuntimeTests(unittest.TestCase):
             after = db.execute("SELECT task_id,status,updated_at FROM tasks").fetchall()
         self.assertEqual(before, after)
 
+    def _board_snapshot(self, report_id, role="lead", thread_id="thread-1", task_ids=None,
+                        task_projection=None, include_tasks=True):
+        ids = task_ids or ["A", "B"]
+        self.wf.bind_board(role, thread_id, ids, "owner-1")
+        payload = {"summary": "synthetic fixture"}
+        if include_tasks:
+            projected = ids if task_projection is None else task_projection
+            payload["tasks"] = [{"id": task_id} for task_id in projected]
+        return self.wf.prepare_board_publish(report_id, role, thread_id,
+                                             payload, ids)["handoff"]
+
+    def _board_handoff_by_id(self, handoff_id):
+        return next(row for row in self.wf.list_handoffs(state="all", kind="board_sync", limit=500)
+                    if row["handoff_id"] == handoff_id)
+
+    def test_board_snapshot_coalescing_only_after_success_and_exact_scope(self):
+        for task_id in ("A", "B", "C"):
+            self.wf.submit(self.contract(task_id))
+        original_tasks = None
+        with closing(sqlite3.connect(self.state)) as db:
+            original_tasks = db.execute("SELECT task_id,status,updated_at FROM tasks ORDER BY task_id").fetchall()
+
+        first = self._board_snapshot("report-old")
+        restarted = Workflow(self.state)
+        self.assertEqual(restarted.list_handoffs(state="pending", kind="board_sync")[0]["handoff_id"],
+                         first["handoff_id"])
+
+        other_binding = self._board_snapshot("report-other-binding", "other-role", "thread-2")
+        other_task_set = self._board_snapshot("report-other-set", "other-role", "thread-3", ["A", "C"])
+        malformed = self._board_snapshot("report-malformed")
+        with closing(sqlite3.connect(self.state)) as db:
+            malformed_payload = json.loads(db.execute(
+                "SELECT payload FROM workflow_handoffs WHERE handoff_id=?", (malformed["handoff_id"],)
+            ).fetchone()[0])
+            malformed_payload["task_refs"] = malformed_payload["task_refs"][:1]
+            db.execute("UPDATE workflow_handoffs SET payload=? WHERE handoff_id=?",
+                       (json.dumps(malformed_payload), malformed["handoff_id"]))
+            db.commit()
+
+        failed = self._board_snapshot("report-failed")
+        self.wf.reserve_board_publish(failed["handoff_id"], "publisher")
+        self.wf.record_board_publish(failed["handoff_id"], "publisher", "failed", "offline")
+        pending_before_failure = self._board_snapshot("report-pending-before-failure")
+        self.wf.reserve_board_publish(pending_before_failure["handoff_id"], "publisher")
+        self.wf.record_board_publish(pending_before_failure["handoff_id"], "publisher", "unknown", "uncertain")
+        sending = self._board_snapshot("report-sending")
+        self.wf.reserve_board_publish(sending["handoff_id"], "publisher")
+        already_submitted = self._board_snapshot("report-already-submitted", "other-role", "thread-4")
+        self.wf.reserve_board_publish(already_submitted["handoff_id"], "publisher")
+        self.wf.record_board_publish(already_submitted["handoff_id"], "publisher", "submitted",
+                                     {"synthetic": True})
+        newer_pending = self._board_snapshot("report-future-pending")
+        with closing(sqlite3.connect(self.state)) as db:
+            future_time = db.execute("SELECT MAX(created_at)+3600 FROM workflow_handoffs").fetchone()[0]
+            db.execute("UPDATE workflow_handoffs SET created_at=? WHERE handoff_id=?",
+                       (future_time, newer_pending["handoff_id"]))
+            db.commit()
+        self.assertEqual(self._board_handoff_by_id(first["handoff_id"])["state"], "pending")
+        self.assertEqual(self._board_handoff_by_id(other_binding["handoff_id"])["state"], "pending")
+
+        replacement = self._board_snapshot("report-success")
+        idempotent = self.wf.prepare_board_publish("report-success", "lead", "thread-1",
+                                                   {"summary": "synthetic fixture",
+                                                    "tasks": [{"id": "A"}, {"id": "B"}]}, ["A", "B"])
+        self.assertTrue(idempotent["idempotent"])
+        self.assertEqual(idempotent["handoff"]["handoff_id"], replacement["handoff_id"])
+        self.wf.reserve_board_publish(replacement["handoff_id"], "publisher")
+        result = self.wf.record_board_publish(replacement["handoff_id"], "publisher", "submitted",
+                                              {"synthetic": True})
+        self.assertFalse(result["idempotent"])
+
+        self.assertEqual(self._board_handoff_by_id(first["handoff_id"])["state"], "superseded")
+        self.assertEqual(self._board_handoff_by_id(other_binding["handoff_id"])["state"], "pending")
+        self.assertEqual(self._board_handoff_by_id(other_task_set["handoff_id"])["state"], "pending")
+        self.assertEqual(self._board_handoff_by_id(malformed["handoff_id"])["state"], "pending")
+        self.assertEqual(self._board_handoff_by_id(failed["handoff_id"])["state"], "failed")
+        self.assertEqual(self._board_handoff_by_id(pending_before_failure["handoff_id"])["state"], "unknown")
+        self.assertEqual(self._board_handoff_by_id(sending["handoff_id"])["state"], "sending")
+        self.assertEqual(self._board_handoff_by_id(already_submitted["handoff_id"])["state"], "submitted")
+        self.assertEqual(self._board_handoff_by_id(newer_pending["handoff_id"])["state"], "pending")
+
+        old_row = self._board_handoff_by_id(first["handoff_id"])
+        self.assertEqual(old_row["payload"], first["payload"])
+        with closing(sqlite3.connect(self.state)) as db:
+            event = db.execute("""SELECT payload FROM workflow_events
+                                  WHERE kind='board_handoff_superseded' AND payload LIKE ?""",
+                               (f'%"handoff_id":"{first["handoff_id"]}"%',)).fetchone()
+            tasks_after = db.execute("SELECT task_id,status,updated_at FROM tasks ORDER BY task_id").fetchall()
+        self.assertIsNotNone(event)
+        self.assertEqual(json.loads(event[0])["replacement_handoff_id"], replacement["handoff_id"])
+        with closing(sqlite3.connect(self.state)) as db:
+            old_event = db.execute("SELECT COUNT(*) FROM workflow_events WHERE event_id=?",
+                                   (first["event_id"],)).fetchone()[0]
+        self.assertEqual(old_event, 1)
+        self.assertEqual(tasks_after, original_tasks)
+
+    def test_successful_board_reconciliation_coalesces_older_pending_snapshot(self):
+        for task_id in ("A", "B"):
+            self.wf.submit(self.contract(task_id))
+        old = self._board_snapshot("reconcile-old")
+        current = self._board_snapshot("reconcile-success")
+        self.wf.reserve_board_publish(current["handoff_id"], "publisher")
+        result = self.wf.reconcile_board_publish(current["handoff_id"], "owner-1", "submitted",
+                                                 {"synthetic": True}, "synthetic confirmed publication")
+        self.assertFalse(result["idempotent"])
+        self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "superseded")
+        self.assertEqual(self._board_handoff_by_id(current["handoff_id"])["state"], "submitted")
+
+    def test_incomplete_successful_task_projection_does_not_supersede_complete_pending_snapshot(self):
+        for task_id in ("A", "B", "C"):
+            self.wf.submit(self.contract(task_id))
+        cases = [
+            {"name": "missing", "include_tasks": False},
+            {"name": "subset", "task_projection": ["A"]},
+            {"name": "duplicate", "task_projection": ["A", "A"]},
+            {"name": "mixed", "task_projection": ["A", "C"]},
+        ]
+        for case in cases:
+            with self.subTest(projection=case["name"]):
+                old = self._board_snapshot("complete-old-" + case["name"])
+                current = self._board_snapshot("incomplete-new-" + case["name"],
+                                               task_projection=case.get("task_projection"),
+                                               include_tasks=case.get("include_tasks", True))
+                self.wf.reserve_board_publish(current["handoff_id"], "publisher")
+                self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted",
+                                             {"synthetic": True})
+                self.assertEqual(self._board_handoff_by_id(current["handoff_id"])["state"], "submitted")
+                self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "pending")
+
     def test_cli_executes_real_state_flow_with_documented_exit_codes(self):
         contract_path = self.base / "contract.json"
         result_path = self.base / "result.json"

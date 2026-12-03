@@ -290,39 +290,179 @@ class BoardSync:
         bindings_config = self.configured_bindings()
         if not bindings_config:
             return {"status": "unconfigured", "reason": "board_allowlist_empty", "bindings": [],
-                    "configured_pending": [], "handoffs": []}
+                    "configured_pending": [], "handoff_summary": {"sampled": 0, "per_binding_limit": limit,
+                    "state_counts_in_sample": {}, "counts_are_totals": False,
+                    "coverage_note": "未配置绑定，无handoff样本。"}, "handoffs": []}
         configured = {(row["role"], row["thread_id"]): {task["task_id"] for task in row["tasks"]}
                       for row in bindings_config}
+        acceptors = {(row["role"], row["thread_id"]): {
+            task["task_id"]: task["acceptor"] for task in row["tasks"]} for row in bindings_config}
         bindings = [row for row in workflow.list_board_bindings()
                     if (row.get("role"), row.get("thread_id")) in configured
                     and set(row.get("task_ids", [])).issubset(configured[(row.get("role"), row.get("thread_id"))])]
         _, pending = self._matching_bindings(workflow)
         handoffs = []
         for binding in bindings:
-            handoffs.extend(workflow.list_handoffs(state="all", recipient=binding["thread_id"],
-                kind="board_sync", task_ids=binding["task_ids"], limit=limit))
+            candidates = workflow.list_handoffs(state="all", recipient=binding["thread_id"],
+                kind="board_sync", task_ids=binding["task_ids"], limit=500)
+            candidates.sort(key=lambda row: (float(row.get("updated_at") or 0),
+                                             float(row.get("created_at") or 0)), reverse=True)
+            allowed_ids = configured[(binding["role"], binding["thread_id"])]
+            binding_handoffs = []
+            for row in candidates:
+                payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+                task_ids = payload.get("task_ids")
+                if not isinstance(task_ids, list):
+                    refs = payload.get("task_refs")
+                    if not isinstance(refs, list):
+                        continue
+                    task_ids = [ref.get("task_id") for ref in refs if isinstance(ref, dict)]
+                if any(not isinstance(item, str) or item not in allowed_ids for item in task_ids):
+                    continue
+                safe_ids = sorted(set(task_ids))
+                if not safe_ids:
+                    continue
+                raw_state = row.get("state")
+                state = raw_state if isinstance(raw_state, str) and raw_state in {
+                    "pending", "sending", "submitted", "failed", "unknown", "superseded"} else "unknown"
+                binding_handoffs.append({
+                    **{key: row.get(key) for key in ("handoff_id", "event_id", "task_id", "generation",
+                                                       "scope_version", "recipient", "created_at", "updated_at")},
+                    "task_ids": safe_ids,
+                    "acceptors": sorted({acceptors[(binding["role"], binding["thread_id"])][item]
+                                         for item in safe_ids}),
+                    "state": state,
+                    "receipt": self._safe_receipt(row.get("receipt")),
+                })
+            latest_submitted = {}
+            for item in binding_handoffs:
+                if item["state"] == "submitted":
+                    scope = tuple(item["task_ids"])
+                    latest_submitted[scope] = max(latest_submitted.get(scope, 0),
+                        float(item.get("updated_at") or item.get("created_at") or 0))
+            for item in binding_handoffs:
+                scope = tuple(item["task_ids"])
+                item["classification"] = ("historical_failure"
+                    if item["state"] == "failed" and latest_submitted.get(scope, 0) >
+                    float(item.get("updated_at") or item.get("created_at") or 0) else item["state"])
+                item["next_action"] = self._handoff_next_action(
+                    item["state"], item["receipt"], item["classification"])
+            handoffs.extend(binding_handoffs[:limit])
+        counts = {state: 0 for state in ("pending", "sending", "submitted", "failed", "historical_failure",
+                                         "unknown", "superseded")}
+        for item in handoffs:
+            counts[item["classification"]] = counts.get(item["classification"], 0) + 1
         return {"bindings": [{"role": x.get("role"), "thread_id": x.get("thread_id"),
-                              "task_ids": x.get("task_ids", []), "updated_at": x.get("updated_at")}
+                              "task_ids": x.get("task_ids", []),
+                              "acceptors": sorted(set(acceptors[(x.get("role"), x.get("thread_id"))].values())),
+                              "updated_at": x.get("updated_at")}
                              for x in bindings],
                 "configured_pending": pending,
-                "handoffs": [{k: row.get(k) for k in ("handoff_id", "event_id", "task_id", "generation",
-                    "scope_version", "recipient", "state", "created_at", "updated_at")}
-                    for row in handoffs]}
+                "handoff_summary": {"sampled": len(handoffs), "per_binding_limit": limit,
+                                    "state_counts_in_sample": counts, "counts_are_totals": False,
+                                    "coverage_note": "runtime按原序返回最多500条，在窗口内取最近limit条；更早记录覆盖未知，计数非总量。"},
+                "handoffs": handoffs}
 
-    def flush(self, workflow: Any, limit: int = 100) -> dict[str, Any]:
+    @staticmethod
+    def _safe_receipt(receipt: Any) -> dict[str, Any]:
+        if not isinstance(receipt, dict):
+            return {}
+        safe: dict[str, Any] = {}
+        reason = receipt.get("reason")
+        if isinstance(reason, str) and reason in {"board_cli_missing", "board_rejected", "board_delivery_unknown",
+                      "publisher_exception", "reported_at_conflict"}:
+            safe["reason"] = reason
+        exit_code = receipt.get("exit_code")
+        if type(exit_code) is int and -1 <= exit_code <= 255:
+            safe["exit_code"] = exit_code
+        http_status = receipt.get("http_status")
+        if type(http_status) is int and 100 <= http_status <= 599:
+            safe["http_status"] = http_status
+        return safe
+
+    @staticmethod
+    def _handoff_next_action(state: str, receipt: Any, classification: str | None = None) -> str:
+        safe = BoardSync._safe_receipt(receipt)
+        if classification == "historical_failure":
+            return "已有较新同范围报告成功提交；保留此失败历史，不作为当前阻塞。"
+        if state == "pending":
+            return "先用只读读回确认共享看板；服务恢复后由原责任方显式派送。"
+        if state == "failed" and safe.get("reason") == "reported_at_conflict":
+            return "沿原看板API提交当前事实；保留旧报告，不改旧时间后重发。"
+        if state == "failed":
+            return "核对安全错误分类和原任务；修因后生成新报告，不自动重发。"
+        if state in {"unknown", "sending"}:
+            return "先按报告ID只读核对；确认结果后由绑定acceptor归并，不重发。"
+        if state == "submitted":
+            return "用只读读回核对报告ID和任务范围。"
+        if state == "superseded":
+            return "按当前任务事实生成新报告，保留旧快照。"
+        return "由绑定acceptor核对原handoff。"
+
+    def flush(self, workflow: Any, limit: int = 100,
+              task_ids: list[str] | None = None) -> dict[str, Any]:
         bindings = self.configured_bindings()
         if not bindings:
             return {"state": "unconfigured", "reason": "board_allowlist_empty", "considered": 0, "results": []}
-        handoffs = []
-        for binding in bindings:
-            handoffs.extend(workflow.list_handoffs(state="pending", recipient=binding["thread_id"],
-                kind="board_sync", task_ids=[task["task_id"] for task in binding["tasks"]], limit=1))
-            if handoffs:
-                break
+        if task_ids is None:
+            # Preserve the existing explicit unscoped flush behavior.
+            handoffs = []
+            for binding in bindings:
+                handoffs.extend(workflow.list_handoffs(state="pending", recipient=binding["thread_id"],
+                    kind="board_sync", task_ids=[task["task_id"] for task in binding["tasks"]], limit=1))
+                if handoffs:
+                    break
+        else:
+            if (not isinstance(task_ids, list) or not task_ids or len(task_ids) > 100
+                    or any(not isinstance(item, str) or not item.strip() or len(item) > 300 for item in task_ids)
+                    or len(task_ids) != len(set(task_ids))):
+                raise BoardSyncError("task_ids_invalid")
+            selected = set(task_ids)
+            exact = [binding for binding in bindings
+                     if {task["task_id"] for task in binding["tasks"]} == selected]
+            if len(exact) != 1:
+                raise BoardSyncError("task_ids_not_exact_configured_binding")
+            ready, _ = self._matching_bindings(workflow)
+            binding = next((row for row in ready
+                            if {task["task_id"] for task in row["tasks"]} == selected), None)
+            if binding is None:
+                raise BoardSyncError("task_ids_binding_not_current")
+            # Runtime LIMIT precedes its Python task_refs filter. Query by the
+            # configured recipient and IDs, then exact-match the complete payload
+            # and choose the newest match; do not LIMIT to one before matching.
+            candidates = workflow.list_handoffs(state="pending", recipient=binding["thread_id"],
+                kind="board_sync", task_ids=task_ids, limit=500)
+            matches = [row for row in candidates
+                       if self._handoff_matches_task_ids(row, selected, binding)]
+            matches.sort(key=lambda row: (float(row.get("updated_at") or 0),
+                                          float(row.get("created_at") or 0)), reverse=True)
+            handoffs = matches[:1]
         sent = [self._publish_handoff(workflow, row) for row in handoffs]
         # Unknown/sending/submitted/failed are deliberately excluded. Failed records
         # require a fresh report id; a later real state change creates one.
         return {"considered": len(handoffs), "results": sent}
+
+    @staticmethod
+    def _handoff_matches_task_ids(handoff: dict[str, Any], selected: set[str],
+                                  binding: dict[str, Any]) -> bool:
+        payload = handoff.get("payload")
+        if not isinstance(payload, dict):
+            return False
+        expected = {task["task_id"] for task in binding["tasks"]}
+        if expected != selected or payload.get("role") != binding["role"] \
+                or payload.get("thread_id") != binding["thread_id"]:
+            return False
+        payload_ids = payload.get("task_ids")
+        refs = payload.get("task_refs")
+        tasks = payload.get("tasks")
+        return (isinstance(payload_ids, list)
+                and all(isinstance(item, str) and item for item in payload_ids)
+                and len(payload_ids) == len(set(payload_ids))
+                and set(payload_ids) == selected and isinstance(refs, list)
+                and {row.get("task_id") for row in refs if isinstance(row, dict)} == selected
+                and len(refs) == len(selected) and isinstance(tasks, list)
+                and {row.get("id") for row in tasks if isinstance(row, dict)} == selected
+                and len(tasks) == len(selected))
 
     def _publish_handoff(self, workflow: Any, handoff: dict[str, Any]) -> dict[str, Any]:
         handoff_id = handoff.get("handoff_id")
@@ -369,7 +509,15 @@ class BoardSync:
                     code = 200
                 return "submitted", {"exit_code": result.returncode, "http_status": code}
             if result.returncode == 1:
-                return "failed", {"exit_code": 1, "reason": "board_rejected"}
+                reason = "board_rejected"
+                try:
+                    body = json.loads(result.stdout)
+                    error = body.get("error") if isinstance(body, dict) else None
+                    if error == "HTTP 409 Conflict: reported_at is older than the latest report for this role":
+                        reason = "reported_at_conflict"
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    pass
+                return "failed", {"exit_code": 1, "reason": reason}
             if result.returncode == 2:
                 return "unknown", {"exit_code": 2, "reason": "board_delivery_unknown"}
             return "unknown", {"exit_code": result.returncode, "reason": "board_delivery_unknown"}

@@ -281,7 +281,76 @@ class ControlConsole:
         limit = args.get("limit", 100)
         if type(limit) is not int or not 1 <= limit <= 500:
             raise SafeInputError("limit_invalid")
-        return self.board_sync.status(self.workflow, limit)
+        result = self.board_sync.status(self.workflow, limit)
+        checks = []
+        snapshot: dict[str, Any] = {}
+
+        def read_once():
+            if "response" not in snapshot and "error" not in snapshot:
+                try:
+                    snapshot["response"] = self.board_readback._http_get()
+                except Exception as exc:
+                    snapshot["error"] = exc
+            if "error" in snapshot:
+                raise snapshot["error"]
+            return snapshot["response"]
+
+        reader = BoardReadback(http_get=read_once)
+        for binding in result.get("bindings", []):
+            task_ids = binding.get("task_ids", [])
+            try:
+                readback = reader.read(self.workflow, self.board_sync, task_ids)
+            except Exception:
+                readback = {"status": "readback_unavailable", "reason": "readback_failed"}
+            readback_state = readback.get("status") if isinstance(readback, dict) else "unknown"
+            if readback_state == "readback_ok":
+                missing = readback.get("missing_task_ids", [])
+                api_state = "responding_incomplete" if missing else "healthy"
+            elif readback_state == "readback_not_published":
+                missing = task_ids
+                api_state = "responding_no_report"
+            elif readback_state == "readback_unavailable":
+                missing = []
+                api_state = "unavailable"
+            else:
+                missing = []
+                api_state = "unknown"
+            card = readback.get("card") if isinstance(readback, dict) else None
+            reason = readback.get("reason") if isinstance(readback, dict) else None
+            if not isinstance(reason, str) or reason not in {"binding_unavailable", "board_service_unavailable", "board_http_unavailable",
+                              "board_response_too_large", "board_response_invalid", "board_response_ambiguous",
+                              "binding_ambiguous_or_task_unbound", "task_ids_invalid", "readback_failed"}:
+                reason = None
+            checks.append({"role": binding.get("role"), "task_ids": task_ids,
+                           "api_state": api_state, "readback_state": readback_state,
+                           "reason": reason,
+                           "report_id": card.get("report_id") if isinstance(card, dict) else None,
+                           "returned_task_count": len(card.get("tasks", [])) if isinstance(card, dict)
+                               and isinstance(card.get("tasks"), list) else 0,
+                           "missing_task_count": len(missing) if isinstance(missing, list) else 0,
+                           "next_action": ("恢复服务后重新调用状态检查；此处未自动派送或重启。"
+                               if api_state == "unavailable" else
+                               "按原报告ID和任务范围核对读回。" if api_state == "healthy" else
+                               "确认该绑定报告是否应已发布，再沿原API处理。" if api_state == "responding_no_report" else
+                               "核对绑定和任务白名单；此结果不能证明API健康。")})
+        states = {row["api_state"] for row in checks}
+        if not checks or states == {"unknown"}:
+            overall = "unknown"
+        elif "unknown" in states or "unavailable" in states or "responding_incomplete" in states:
+            overall = "unavailable" if states == {"unavailable"} else "degraded"
+        elif states == {"healthy"}:
+            overall = "healthy"
+        else:
+            overall = "responding"
+        result["api_health"] = {"state": overall, "sampled_bindings": len(checks),
+            "checks": checks,
+            "warning": "共享看板API未返回可读响应；handoff状态仍是有界样本。" if overall in {"unavailable", "degraded"} else None,
+            "next_action": ("恢复原服务后重新查询状态；本次未自动派送或重启。"
+                            if overall == "unavailable" else
+                            "逐绑定核对读回状态与handoff下一步。" if overall in {"healthy", "responding"} else
+                            "核对配置白名单和读取范围；健康状态仍未知。"),
+            "coverage_note": "每次状态调用共用一次固定loopback GET快照，按绑定逐一校验；仅检查配置白名单，不轮询。"}
+        return result
 
     def board_readback_result(self, args: dict[str, Any]) -> dict[str, Any]:
         return self.board_readback.read(self.workflow, self.board_sync, args.get("task_ids"))
@@ -290,8 +359,14 @@ class ControlConsole:
         limit = args.get("limit", 100)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise SafeInputError("limit_invalid")
+        task_ids = args.get("task_ids")
+        if task_ids is not None:
+            task_ids = self._string_list(task_ids, "task_ids", max_items=100)
+            if not task_ids or any(len(task_id) > 300 for task_id in task_ids) \
+                    or len(task_ids) != len(set(task_ids)):
+                raise SafeInputError("task_ids_invalid")
         try:
-            return self.board_sync.flush(self.workflow, limit)
+            return self.board_sync.flush(self.workflow, limit, task_ids=task_ids)
         except BoardSyncError:
             return {"considered": 0, "results": [], "state": "configuration_error"}
 
@@ -480,8 +555,10 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
     {"name": "workflow_board_readback", "description": "只读GET固定本机共享看板API；仅返回当前配置角色/线程绑定和task子集，不返回其他角色卡，也不改任务状态。",
      "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "additionalProperties": False}},
-    {"name": "workflow_board_flush", "description": "显式派送同库pending board handoff；unknown/sending/submitted/failed不会自动重发。",
-     "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "additionalProperties": False}},
+    {"name": "workflow_board_flush", "description": "显式派送同库pending board handoff；可用task_ids精确限定一个完整配置白名单；unknown/sending/submitted/failed不会自动重发。",
+     "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100},
+         "task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True,
+                      "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "additionalProperties": False}},
     {"name": "workflow_board_reconcile", "description": "仅绑定任务的acceptor可用证据归并中断的sending board handoff为submitted或unknown；不重发。",
      "inputSchema": {"type": "object", "properties": {"handoff_id": {"type": "string", "minLength": 1}, "owner": {"type": "string", "minLength": 1}, "outcome": {"type": "string", "enum": ["submitted", "unknown"]}, "receipt": {"type": ["object", "string", "null"]}, "evidence": {"type": "string", "minLength": 1}}, "required": ["handoff_id", "owner", "outcome", "evidence"], "additionalProperties": False}},
     {"name": "workflow_dispatch_flush", "description": "显式派送一条精确白名单内当前ready/blocked/result handoff到原线程；queued不是实际执行证据，unknown不重发。Actor为本地断言。",
@@ -535,7 +612,7 @@ HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], 
     "workflow_revise": (ControlConsole.revise, {"task_id", "actor", "new_scope_version", "package_spec"}, {"task_id", "actor", "new_scope_version", "package_spec"}),
     "workflow_board_status": (ControlConsole.board_status, {"limit"}, set()),
     "workflow_board_readback": (ControlConsole.board_readback_result, {"task_ids"}, set()),
-    "workflow_board_flush": (ControlConsole.board_flush, {"limit"}, set()),
+    "workflow_board_flush": (ControlConsole.board_flush, {"limit", "task_ids"}, set()),
     "workflow_board_reconcile": (ControlConsole.board_reconcile, {"handoff_id", "owner", "outcome", "receipt", "evidence"}, {"handoff_id", "owner", "outcome", "evidence"}),
     "workflow_dispatch_flush": (ControlConsole.dispatch_flush, {"actor"}, {"actor"}),
     "workflow_board_list": (lambda self, args: self.workflow.list_board(task_ids=args.get("task_ids"), limit=args.get("limit", 100)), {"task_ids", "limit"}, set()),
