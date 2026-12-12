@@ -1505,8 +1505,15 @@ class Workflow:
                 raise ContractError("only the reserving dispatcher may record the handoff result")
             encoded_receipt = canonical(receipt) if receipt is not None else None
             if row["state"] == outcome and row["receipt"] == encoded_receipt:
+                coalescing_rechecked = False
+                if row["kind"] == "board_sync" and outcome == "submitted":
+                    # A confirmed submission may safely recheck local coalescing
+                    # without resending or changing the stored receipt.
+                    self._supersede_pending_board_snapshots(db, row, actor, now)
+                    coalescing_rechecked = True
                 db.commit()
-                return {"handoff_id": handoff_id, "state": outcome, "idempotent": True}
+                return {"handoff_id": handoff_id, "state": outcome, "idempotent": True,
+                        "coalescing_rechecked": coalescing_rechecked}
             if row["state"] != "sending":
                 raise WorkflowError("handoff is not awaiting a delivery result")
             db.execute("UPDATE workflow_handoffs SET state=?,receipt=?,recorded_at=?,updated_at=? WHERE handoff_id=?",
@@ -1558,14 +1565,48 @@ class Workflow:
             return None
         return sorted(task_ids)
 
+    @staticmethod
+    def _board_snapshot_refs(payload: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
+        """Return unique, versioned refs for a structurally valid board snapshot."""
+        task_ids = Workflow._board_snapshot_task_ids(payload)
+        refs = payload.get("task_refs") if isinstance(payload, dict) else None
+        if task_ids is None or not isinstance(refs, list):
+            return None
+        parsed: dict[str, dict[str, Any]] = {}
+        for ref in refs:
+            generation = ref.get("generation")
+            scope_version = ref.get("scope_version")
+            status = ref.get("status")
+            if type(generation) is not int or generation < 1 \
+                    or not isinstance(scope_version, str) or not scope_version \
+                    or not isinstance(status, str) or not status:
+                return None
+            parsed[ref["task_id"]] = ref
+        return parsed
+
     def _supersede_pending_board_snapshots(self, db: sqlite3.Connection, replacement,
                                            actor: str, now: float) -> None:
         replacement_payload = json.loads(replacement["payload"])
         replacement_ids = self._board_snapshot_task_ids(replacement_payload)
+        replacement_refs = self._board_snapshot_refs(replacement_payload)
         role = replacement_payload.get("role")
         thread_id = replacement_payload.get("thread_id")
-        if replacement_ids is None or not isinstance(role, str) or not isinstance(thread_id, str):
+        if replacement_ids is None or replacement_refs is None \
+                or not isinstance(role, str) or not role \
+                or not isinstance(thread_id, str) or not thread_id \
+                or replacement["recipient"] != thread_id:
             return
+
+        # A receipt may arrive after task state changed while publication was
+        # in flight. Only a snapshot still matching the current tasks can
+        # replace older pending snapshots.
+        for task_id, ref in replacement_refs.items():
+            current = db.execute("SELECT package_generation,scope_version,status FROM tasks WHERE task_id=?",
+                                 (task_id,)).fetchone()
+            if current is None or current["package_generation"] != ref["generation"] \
+                    or current["scope_version"] != ref["scope_version"] \
+                    or current["status"] != ref["status"]:
+                return
         rows = db.execute("""SELECT * FROM workflow_handoffs
                              WHERE kind='board_sync' AND state='pending' AND recipient=? AND created_at<?
                              ORDER BY created_at, handoff_id""",
@@ -1576,8 +1617,23 @@ class Workflow:
             except (TypeError, json.JSONDecodeError):
                 continue
             prior_ids = self._board_snapshot_task_ids(prior_payload)
-            if prior_ids != replacement_ids or prior_payload.get("role") != role \
+            prior_refs = self._board_snapshot_refs(prior_payload)
+            if prior_ids is None or prior_refs is None or not set(prior_ids).issubset(replacement_ids) \
+                    or prior_payload.get("role") != role \
                     or prior_payload.get("thread_id") != thread_id:
+                continue
+            compatible = True
+            for task_id in prior_ids:
+                old_ref = prior_refs[task_id]
+                new_ref = replacement_refs[task_id]
+                if old_ref["generation"] > new_ref["generation"]:
+                    compatible = False
+                    break
+                if old_ref["generation"] == new_ref["generation"] \
+                        and old_ref["scope_version"] != new_ref["scope_version"]:
+                    compatible = False
+                    break
+            if not compatible:
                 continue
             changed = db.execute("""UPDATE workflow_handoffs
                                    SET state='superseded',recorded_at=?,updated_at=?

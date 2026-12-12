@@ -82,7 +82,7 @@ python -X utf8 -B plugins/control-console/server.py --project-root . --state var
 
 恢复已有发布队列时，`workflow_board_flush`支持可选`task_ids`，要求精确等于一个既有配置绑定的完整任务集合。它核当前身份/白名单，筛选完整匹配的最新pending，一次至多派送一条，避免无关队列前置导致误派；省略选择器保持原行为。sending、submitted、unknown、failed不自动重发。匹配查询最多读取该接收方原顺序返回的500条，在窗口内选最新，超过窗口不能宣称完整覆盖。
 
-只有新快照实际记录为submitted，才在原事务内把更早、同角色/接收者且三套任务ID全集一致的pending标记为superseded；原payload与事件保留。新快照未成功、任务集合不完整或不同、以及sending/unknown/failed等其它状态均不据此清理。
+生成新快照时，角色、执行者与验收者绑定仍须按显式配置完整匹配该快照的任务全集，且新记录recipient须与payload.thread_id相符。对旧pending则按兼容子集规则处理：只有更新快照确认为submitted，且旧项与当前任务事实在代数、范围、状态及任务引用上仍兼容时，才可在原事务内将被更新快照覆盖的旧子集标为superseded；旧payload与事件保留。该规则不要求旧pending也与新快照任务全集完全相同。失败、未知、发送中、结构不完整、版本过期、范围冲突、更新快照不完整、非子集或部分重叠均保留原状态。详见《验证说明》中的合成状态机覆盖。
 
 `workflow_board_status`复用一次固定本机API快照，给出`api_health`、原接受者、队列安全摘要和`next_action`。计数是有界样本，不冒充全库总数；已被更新成功快照覆盖的历史失败单列，unknown/sending仍需原负责人核证。状态读取不启动服务、不派送、不重置业务进展钟，也不保证后台主动唤醒。
 

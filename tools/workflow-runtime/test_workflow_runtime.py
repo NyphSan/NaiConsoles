@@ -513,5 +513,201 @@ class WorkflowRuntimeTests(unittest.TestCase):
         self.assertEqual(cli("accept", "--task-id", "A", "--actor", "worker-1", "--decision", "spoof").returncode, 2)
 
 
+    def test_successful_board_reconciliation_coalesces_older_subset_only_after_confirmation(self):
+        for task_id in ("A", "B"):
+            self.wf.submit(self.contract(task_id))
+        old = self._board_snapshot("reconcile-subset-old", task_ids=["A"])
+        current = self._board_snapshot("reconcile-subset-new", task_ids=["A", "B"])
+        self.wf.reserve_board_publish(current["handoff_id"], "publisher")
+        unknown = self.wf.reconcile_board_publish(current["handoff_id"], "owner-1", "unknown",
+                                                  {"synthetic": True}, "publication not confirmed")
+        self.assertEqual(unknown["state"], "unknown")
+        self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "pending")
+
+        confirmed_old = self._board_snapshot("reconcile-confirmed-old", task_ids=["A"])
+        confirmed = self._board_snapshot("reconcile-confirmed-new", task_ids=["A", "B"])
+        self.wf.reserve_board_publish(confirmed["handoff_id"], "publisher")
+        result = self.wf.reconcile_board_publish(confirmed["handoff_id"], "owner-1", "submitted",
+                                                 {"synthetic": True}, "publication confirmed")
+        self.assertFalse(result["idempotent"])
+        self.assertEqual(self._board_handoff_by_id(confirmed_old["handoff_id"])["state"], "superseded")
+
+    def test_newer_complete_snapshot_coalesces_older_true_subset(self):
+        for task_id in ("A", "B"):
+            self.wf.submit(self.contract(task_id))
+        already_submitted = self._board_snapshot("subset-already-submitted", task_ids=["A"])
+        self.wf.reserve_board_publish(already_submitted["handoff_id"], "publisher")
+        self.wf.record_board_publish(already_submitted["handoff_id"], "publisher", "submitted",
+                                     {"synthetic": True})
+        old_subset = self._board_snapshot("subset-old", task_ids=["A"])
+        newer_complete = self._board_snapshot("subset-new", task_ids=["A", "B"])
+        self.wf.reserve_board_publish(newer_complete["handoff_id"], "publisher")
+        self.wf.record_board_publish(newer_complete["handoff_id"], "publisher", "submitted",
+                                     {"synthetic": True})
+        self.assertEqual(self._board_handoff_by_id(old_subset["handoff_id"])["state"], "superseded")
+        self.assertEqual(self._board_handoff_by_id(newer_complete["handoff_id"])["state"], "submitted")
+        self.assertEqual(self._board_handoff_by_id(already_submitted["handoff_id"])["state"], "submitted")
+        self.assertEqual(self._board_handoff_by_id(old_subset["handoff_id"])["payload"], old_subset["payload"])
+
+    def test_recipient_mismatch_does_not_supersede_older_pending_snapshot(self):
+        self.wf.submit(self.contract("A"))
+        old = self._board_snapshot("recipient-old", task_ids=["A"])
+        current = self._board_snapshot("recipient-current", task_ids=["A"])
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("UPDATE workflow_handoffs SET recipient=? WHERE handoff_id=?",
+                       ("different-synthetic-recipient", current["handoff_id"]))
+            db.commit()
+        self.wf.reserve_board_publish(current["handoff_id"], "publisher")
+        self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted",
+                                     {"synthetic": True})
+        self.assertEqual(self._board_handoff_by_id(current["handoff_id"])["state"], "submitted")
+        self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "pending")
+
+    def test_idempotent_submitted_record_rechecks_subset_without_republishing_or_duplicate_events(self):
+        for task_id in ("A", "B"):
+            self.wf.submit(self.contract(task_id))
+        old = self._board_snapshot("idempotent-adoption-old", task_ids=["A"])
+        current = self._board_snapshot("idempotent-adoption-current", task_ids=["A", "B"])
+        self.wf.reserve_board_publish(current["handoff_id"], "publisher")
+        self.wf._supersede_pending_board_snapshots = lambda *args: None
+        receipt = {"synthetic": "confirmed once"}
+        self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted", receipt)
+        del self.wf._supersede_pending_board_snapshots
+        self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "pending")
+
+        replay = self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted", receipt)
+        self.assertTrue(replay["idempotent"])
+        self.assertTrue(replay["coalescing_rechecked"])
+        self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "superseded")
+        self.assertEqual(self._board_handoff_by_id(current["handoff_id"])["receipt"], receipt)
+        with closing(sqlite3.connect(self.state)) as db:
+            count_after_first_recheck = db.execute(
+                "SELECT COUNT(*) FROM workflow_events WHERE kind='board_handoff_superseded'"
+            ).fetchone()[0]
+        repeated = self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted", receipt)
+        self.assertTrue(repeated["idempotent"])
+        self.assertTrue(repeated["coalescing_rechecked"])
+        with closing(sqlite3.connect(self.state)) as db:
+            count_after_repeat = db.execute(
+                "SELECT COUNT(*) FROM workflow_events WHERE kind='board_handoff_superseded'"
+            ).fetchone()[0]
+        self.assertEqual(count_after_repeat, count_after_first_recheck)
+
+    def test_idempotent_recheck_leaves_stale_success_and_higher_generation_pending(self):
+        self.wf.submit(self.contract("A"))
+        old = self._board_snapshot("idempotent-stale-old", task_ids=["A"])
+        current = self._board_snapshot("idempotent-stale-current", task_ids=["A"])
+        self.wf.reserve_board_publish(current["handoff_id"], "publisher")
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("UPDATE tasks SET package_generation=2,scope_version='v2' WHERE task_id='A'")
+            db.commit()
+        receipt = {"synthetic": True}
+        self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted", receipt)
+        replay = self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted", receipt)
+        self.assertTrue(replay["idempotent"])
+        self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "pending")
+
+        future = self._board_snapshot("idempotent-future-generation", task_ids=["A"])
+        with closing(sqlite3.connect(self.state)) as db:
+            payload = json.loads(db.execute("SELECT payload FROM workflow_handoffs WHERE handoff_id=?",
+                                            (future["handoff_id"],)).fetchone()[0])
+            payload["task_refs"][0]["generation"] = 3
+            db.execute("UPDATE workflow_handoffs SET payload=? WHERE handoff_id=?",
+                       (json.dumps(payload), future["handoff_id"]))
+            db.commit()
+        replay = self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted", receipt)
+        self.assertTrue(replay["idempotent"])
+        self.assertEqual(self._board_handoff_by_id(future["handoff_id"])["state"], "pending")
+
+    def test_idempotent_non_successful_board_outcomes_do_not_coalesce(self):
+        self.wf.submit(self.contract("A"))
+        for outcome in ("failed", "unknown"):
+            with self.subTest(outcome=outcome):
+                old = self._board_snapshot("idempotent-" + outcome + "-old", task_ids=["A"])
+                current = self._board_snapshot("idempotent-" + outcome + "-current", task_ids=["A"])
+                self.wf.reserve_board_publish(current["handoff_id"], "publisher")
+                receipt = {"outcome": outcome}
+                self.wf.record_board_publish(current["handoff_id"], "publisher", outcome, receipt)
+                replay = self.wf.record_board_publish(current["handoff_id"], "publisher", outcome, receipt)
+                self.assertTrue(replay["idempotent"])
+                self.assertFalse(replay["coalescing_rechecked"])
+                self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "pending")
+
+    def test_board_coalescing_requires_subset_not_superset_or_partial_overlap(self):
+        for task_id in ("A", "B", "C"):
+            self.wf.submit(self.contract(task_id))
+        cases = [
+            ("old-superset", ["A", "B"], ["A"]),
+            ("partial-overlap", ["A", "B"], ["B", "C"]),
+        ]
+        for name, old_ids, new_ids in cases:
+            with self.subTest(case=name):
+                old = self._board_snapshot(name + "-old", task_ids=old_ids)
+                current = self._board_snapshot(name + "-new", task_ids=new_ids)
+                self.wf.reserve_board_publish(current["handoff_id"], "publisher")
+                self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted",
+                                             {"synthetic": True})
+                self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "pending")
+
+    def test_board_coalescing_accepts_new_generation_but_rejects_scope_or_generation_regression(self):
+        self.wf.submit(self.contract("A"))
+        old = self._board_snapshot("generation-old", task_ids=["A"])
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("UPDATE tasks SET package_generation=2,scope_version='v2' WHERE task_id='A'")
+            db.commit()
+        current = self._board_snapshot("generation-new", task_ids=["A"])
+        self.wf.reserve_board_publish(current["handoff_id"], "publisher")
+        self.wf.record_board_publish(current["handoff_id"], "publisher", "submitted", {"synthetic": True})
+        self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "superseded")
+
+        same_generation_old = self._board_snapshot("scope-old", task_ids=["A"])
+        with closing(sqlite3.connect(self.state)) as db:
+            payload = json.loads(db.execute("SELECT payload FROM workflow_handoffs WHERE handoff_id=?",
+                                            (same_generation_old["handoff_id"],)).fetchone()[0])
+            payload["task_refs"][0]["scope_version"] = "different-scope"
+            db.execute("UPDATE workflow_handoffs SET payload=? WHERE handoff_id=?",
+                       (json.dumps(payload), same_generation_old["handoff_id"]))
+            db.commit()
+        same_generation_new = self._board_snapshot("scope-new", task_ids=["A"])
+        self.wf.reserve_board_publish(same_generation_new["handoff_id"], "publisher")
+        self.wf.record_board_publish(same_generation_new["handoff_id"], "publisher", "submitted",
+                                     {"synthetic": True})
+        self.assertEqual(self._board_handoff_by_id(same_generation_old["handoff_id"])["state"], "pending")
+
+        future_generation_old = self._board_snapshot("regression-old", task_ids=["A"])
+        with closing(sqlite3.connect(self.state)) as db:
+            payload = json.loads(db.execute("SELECT payload FROM workflow_handoffs WHERE handoff_id=?",
+                                            (future_generation_old["handoff_id"],)).fetchone()[0])
+            payload["task_refs"][0]["generation"] = 3
+            db.execute("UPDATE workflow_handoffs SET payload=? WHERE handoff_id=?",
+                       (json.dumps(payload), future_generation_old["handoff_id"]))
+            db.commit()
+        current_generation_new = self._board_snapshot("regression-new", task_ids=["A"])
+        self.wf.reserve_board_publish(current_generation_new["handoff_id"], "publisher")
+        self.wf.record_board_publish(current_generation_new["handoff_id"], "publisher", "submitted",
+                                     {"synthetic": True})
+        self.assertEqual(self._board_handoff_by_id(future_generation_old["handoff_id"])["state"], "pending")
+
+    def test_board_coalescing_requires_replacement_refs_to_match_current_tasks(self):
+        self.wf.submit(self.contract("A"))
+        old = self._board_snapshot("live-old", task_ids=["A"])
+        replacement = self._board_snapshot("live-new", task_ids=["A"])
+        self.wf.reserve_board_publish(replacement["handoff_id"], "publisher")
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("UPDATE tasks SET status='running' WHERE task_id='A'")
+            db.commit()
+        self.wf.record_board_publish(replacement["handoff_id"], "publisher", "submitted", {"synthetic": True})
+        self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "pending")
+
+    def test_unsuccessful_replacement_does_not_coalesce_older_pending_snapshot(self):
+        self.wf.submit(self.contract("A"))
+        old = self._board_snapshot("success-required-old", task_ids=["A"])
+        failed = self._board_snapshot("success-required-failed", task_ids=["A"])
+        self.wf.reserve_board_publish(failed["handoff_id"], "publisher")
+        self.wf.record_board_publish(failed["handoff_id"], "publisher", "failed", "offline")
+        self.assertEqual(self._board_handoff_by_id(old["handoff_id"])["state"], "pending")
+        self.assertEqual(self._board_handoff_by_id(failed["handoff_id"])["state"], "failed")
+
+
 if __name__ == "__main__":
     unittest.main()

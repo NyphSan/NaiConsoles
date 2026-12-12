@@ -217,8 +217,12 @@ class BoardSync:
 
     def _matching_bindings(self, workflow: Any, changed_task_id: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         configured = _read_bindings(self.bindings_path)
+        configured_task_ids = {task["task_id"] for binding in configured for task in binding["tasks"]}
         if not configured:
-            return [], []
+            pending = ([{"state": "board_binding_missing", "task_id": changed_task_id,
+                         "task_ids": [changed_task_id]}]
+                       if changed_task_id is not None else [])
+            return [], pending
         roles = self._roles()
         ready: list[dict[str, Any]] = []
         pending: list[dict[str, Any]] = []
@@ -253,12 +257,37 @@ class BoardSync:
                     continue
                 ready.append({**binding, "tasks": valid, "actor": next(iter(acceptors)),
                               "rows": [actual[t["task_id"]] for t in valid]})
+        if changed_task_id is not None and changed_task_id not in configured_task_ids:
+            pending.append({"state": "board_binding_missing", "task_id": changed_task_id,
+                            "task_ids": [changed_task_id]})
         return ready, pending
 
     def sync_after_change(self, workflow: Any, changed_task_id: str) -> list[dict[str, Any]]:
         bindings, pending = self._matching_bindings(workflow, changed_task_id)
-        results: list[dict[str, Any]] = [{"state": row["state"], "role": row["role"], "thread_id": row["thread_id"]}
-                                        for row in pending]
+        results: list[dict[str, Any]] = []
+        for row in pending:
+            result = {key: row[key] for key in ("state", "role", "thread_id", "task_id", "task_ids")
+                      if key in row}
+            if row["state"] == "board_binding_missing":
+                result["next_action"] = (
+                    "原负责人核对该任务的scope与worker/acceptor后，按授权流程显式维护看板绑定；"
+                    "本诊断不会自动绑定或发布。")
+                try:
+                    projection = workflow.list_board(task_ids=[changed_task_id])
+                    rows = projection.get("tasks", []) if isinstance(projection, dict) else []
+                    task = next((item for item in rows if isinstance(item, dict)
+                                 and item.get("task_id") == changed_task_id), None)
+                    if task is None:
+                        result["context_state"] = "task_projection_not_found"
+                    else:
+                        context = {key: task[key] for key in ("scope_version", "worker", "acceptor")
+                                   if isinstance(task.get(key), str) and task[key].strip()}
+                        result["task_context"] = context
+                        result["context_state"] = "available"
+                except Exception:
+                    # The diagnostic remains actionable when projection context is unavailable.
+                    result["context_state"] = "task_projection_unavailable"
+            results.append(result)
         for binding in bindings:
             ids = [t["task_id"] for t in binding["tasks"]]
             workflow.bind_board(binding["role"], binding["thread_id"], ids, binding["actor"])
