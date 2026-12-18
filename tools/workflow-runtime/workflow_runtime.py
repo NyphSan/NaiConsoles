@@ -7,6 +7,7 @@ from contextlib import closing
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import stat
@@ -163,7 +164,12 @@ class Workflow:
         if row is None:
             # Existing and legacy packages keep their established authorization.
             return True, None
-        payload = json.loads(row["payload"])
+        try:
+            payload = json.loads(row["payload"])
+        except (ValueError, TypeError, RecursionError):
+            raise ContractError("Invalid execution authorization record") from None
+        if not isinstance(payload, dict) or payload.get("decision") not in ("pause", "resume", "cancel"):
+            raise ContractError("Invalid execution authorization record")
         return payload.get("decision") == "resume", {
             "event_seq": row["event_seq"], "event_id": row["event_id"],
             "package_generation": row["package_generation"], "actor": row["actor"], **payload,
@@ -701,6 +707,18 @@ class Workflow:
                 "write_bounds": list(value["write_bounds"])}
 
     @staticmethod
+    def same_identity(left: str, right: str) -> bool:
+        """Compare Windows SID spellings for separation of duties, never to grant access."""
+        if left == right:
+            return True
+        def sid(value):
+            match = re.fullmatch(r"(?:win:)?s-1-([0-9]+(?:-[0-9]+)+)", value.strip(), re.I | re.ASCII)
+            if match:
+                return tuple(part.lstrip("0") or "0" for part in match[1].split("-"))
+        key = sid(left)
+        return key is not None and key == sid(right)
+
+    @staticmethod
     def _payload(payload: dict[str, Any], *, allow_package_spec: bool = False) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise ContractError("task contract must be a JSON object")
@@ -712,7 +730,7 @@ class Workflow:
         for key in ("task_id", "scope_version", "worker", "acceptor", "artifact_root", "package_ref"):
             if not isinstance(payload[key], str) or not payload[key].strip():
                 raise ContractError(f"{key} must be a non-empty string")
-        if payload["worker"] == payload["acceptor"]:
+        if Workflow.same_identity(payload["worker"], payload["acceptor"]):
             raise ContractError("worker and acceptor must be distinct identities")
         deps = payload["dependencies"]
         if not isinstance(deps, list) or any(not isinstance(x, str) or not x for x in deps):
@@ -1044,7 +1062,7 @@ class Workflow:
             db.close()
 
     def revise(self, task_id: str, actor: str, scope_version: str,
-               package_spec: dict[str, Any]) -> dict[str, Any]:
+               package_spec: dict[str, Any], *, revision_guard=None) -> dict[str, Any]:
         scope_version = self._required_text(scope_version, "scope_version", 200)
         spec = self._package_spec(package_spec)
         db = self._tx()
@@ -1057,6 +1075,8 @@ class Workflow:
                 raise ContractError("only the named acceptor may revise this package")
             if row["status"] != "blocked":
                 raise WorkflowError("revision requires a blocked package")
+            if revision_guard is not None:
+                revision_guard(db, row, now)
             analysis = db.execute("""SELECT payload FROM workflow_events WHERE task_id=? AND package_generation=?
                                      AND kind='owner_analysis' ORDER BY event_seq DESC LIMIT 1""",
                                   (task_id, row["package_generation"])).fetchone()
@@ -1174,7 +1194,7 @@ class Workflow:
         finally:
             db.close()
 
-    def accept(self, task_id: str, actor: str, decision: str) -> dict[str, Any]:
+    def accept(self, task_id: str, actor: str, decision: str, *, review_guard=None, criterion_checks=None) -> dict[str, Any]:
         if not isinstance(decision, str) or not decision.strip():
             raise ContractError("acceptance decision/reason is required")
         db = self._tx()
@@ -1185,6 +1205,10 @@ class Workflow:
                 raise ContractError("unknown task_id")
             if row["acceptor"] != actor:
                 raise ContractError("only the named acceptor may accept")
+            if row["status"] == "result" and self.same_identity(row["worker"], actor):
+                raise ContractError("worker and acceptor must be distinct identities")
+            if review_guard is not None:
+                review_guard(db, row)
             if row["status"] == "accepted":
                 prior = row["acceptance_decision"]
                 if prior is None:
@@ -1200,8 +1224,10 @@ class Workflow:
             self._verify_entry_requirements(db, row)
             db.execute("UPDATE tasks SET status='accepted',accepted_by=?,accepted_at=?,acceptance_decision=?,updated_at=? WHERE task_id=?",
                        (actor, now, decision, now, task_id))
-            event_id = self._append_event(db, task_id, row["package_generation"], "accepted", actor,
-                                          {"decision": decision, "result": json.loads(row["result"] or "{}")}, now)
+            receipt = {"decision": decision, "result": json.loads(row["result"] or "{}")}
+            if criterion_checks is not None:
+                receipt["criterion_checks"] = criterion_checks
+            event_id = self._append_event(db, task_id, row["package_generation"], "accepted", actor, receipt, now)
             ready = self._ready_dependents(db, task_id, now)
             db.commit()
             return {"task_id": task_id, "status": "accepted", "idempotent": False,
@@ -1214,7 +1240,7 @@ class Workflow:
             db.close()
 
     def reject_result(self, task_id: str, actor: str, reason: str, evidence: str,
-                      next_action: str) -> dict[str, Any]:
+                      next_action: str, *, review_guard=None) -> dict[str, Any]:
         reason = self._required_text(reason, "reason")
         evidence = self._required_text(evidence, "evidence")
         next_action = self._required_text(next_action, "next_action")
@@ -1226,6 +1252,8 @@ class Workflow:
                 raise ContractError("unknown task_id")
             if row["acceptor"] != actor:
                 raise ContractError("only the named acceptor may reject this result")
+            if review_guard is not None:
+                review_guard(db, row)
             if row["status"] != "result":
                 raise WorkflowError("result rejection requires a recorded result")
             result_event_id = self._latest_event_id(db, task_id, "result")

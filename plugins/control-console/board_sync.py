@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import socket
+import http.client
 import uuid
 from urllib.parse import urlparse
 from typing import Any, Callable
@@ -197,9 +197,16 @@ class BoardSync:
             parsed = urlparse(os.environ.get("NAICONSOLES_BOARD_URL", "http://127.0.0.1:8768/api/progress"))
             if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
                 return False
-            with socket.create_connection((parsed.hostname, parsed.port or 80), timeout=1):
-                return True
-        except (OSError, ValueError):
+            if parsed.path!="/api/progress" or parsed.query or parsed.fragment:
+                return False
+            conn=http.client.HTTPConnection(parsed.hostname,parsed.port or 80,timeout=1)
+            try:
+                conn.request("HEAD","/api/progress")
+                response=conn.getresponse()
+                return response.status==200 and response.getheader("X-Nai-Access")=="report-submission"
+            finally:
+                conn.close()
+        except (OSError, ValueError, http.client.HTTPException):
             return False
 
     def _roles(self) -> dict[tuple[str, str], dict[str, Any]]:

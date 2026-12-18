@@ -1,0 +1,969 @@
+<!doctype html><html lang="zh-CN" data-theme="dark"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>奈主控台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23006a62'/%3E%3Cpath d='M8 25V7L24 25V7' stroke='white' stroke-width='4' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
+<style>
+:root{color-scheme:light dark;--line:color-mix(in srgb,currentColor 14%,transparent);--accent:light-dark(#006a62,#70deca)}
+body{font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;max-width:980px;margin:auto;padding:clamp(16px,5vw,56px);background:light-dark(#f7f8fa,#151719);color:light-dark(#202934,#e6e9ec)}
+header,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+small,footer{opacity:.7}b,a{color:var(--accent)}h1{font-size:26px;margin:2px 0}h2{font-size:16px;margin-top:32px}
+input,select{min-width:0;max-width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit}form{display:flex;gap:8px;flex-wrap:wrap}button:disabled{opacity:.45;cursor:default}button{color:inherit;background:transparent;border:1px solid var(--line);border-radius:9px;padding:8px 16px;cursor:pointer}
+section{border:1px solid var(--line);border-radius:14px;padding:0 18px;background:light-dark(white,#1e2125)}
+.line{padding:16px 0;overflow-wrap:anywhere}.line+.line{border-top:1px solid var(--line)}
+footer{margin-top:24px}#status{color:var(--accent)}#status.bad{color:light-dark(#ac4111,#ffb581)}
+dialog{width:min(580px,86vw);max-height:82vh;border:1px solid var(--line);border-radius:16px;color:inherit;background:light-dark(#fff,#202326);padding:20px;overflow-wrap:anywhere}
+dialog::backdrop{background:#0007}dialog header{position:sticky;top:0;background:inherit}
+#reports section{margin-bottom:14px;overflow-wrap:anywhere}
+#reports h3{margin:16px 0 4px;font-size:16px}
+#reports details{border-top:1px solid var(--line);padding:12px 0}
+#reports summary{cursor:pointer;font-weight:600}
+#reports .line span{min-width:0;flex:1}
+#heroTitle.long-id{font:500 clamp(16px,2vw,28px)/1.4 var(--font-mono)}
+#strip strong.long-id{font:600 14px/1.45 var(--font-mono)}
+#strip button{min-width:0}
+/* Desktop and embedded navigation share the same four destinations. */
+:root{--signal:#4744ab;--halo:#eeeeff;--font-sans:"Segoe UI","Microsoft YaHei UI",sans-serif}
+html[data-theme=dark]{--bg-canvas:#09090d;--bg-surface:#14141c;--bg-hover:#222230;--bg-elevated:#191923;--text-primary:#f5f5f7;--signal:#b7baff;--halo:#262644;--border-subtle:#343440}
+body>header nav{align-items:center;gap:2px;background:var(--bg-surface);border:1px solid var(--line);border-radius:40px;padding:4px;box-shadow:0 5px 22px #0001}
+body>header nav button{border:0;border-radius:32px;font:500 14px/1.5 var(--font-sans);padding:8px 16px;background:transparent}
+body>header nav button:hover{background:var(--bg-hover)}
+body>header nav button[aria-current=page]{font-weight:700;color:var(--signal);background:var(--halo)}
+body>header nav button:focus-visible{outline:2px solid var(--signal)}
+h1,h2,#heroTitle{font-family:var(--font-sans);font-weight:600}
+#heroTitle{letter-spacing:-.025em}
+#theme,#actions,.ink{border-radius:24px}
+#stats{border-radius:14px;background:#191923}
+#strip button[aria-pressed=true]{border-color:var(--signal);color:var(--signal)}
+@media(min-width:901px){
+ body>header{display:grid;grid-template-columns:1fr auto 1fr;gap:12px}
+ body>header nav{grid-column:2;grid-row:1}
+ #actions,#theme{grid-column:3;grid-row:1;justify-self:end}#theme{margin-right:132px}
+}
+@media(max-width:600px){body>header{padding-bottom:8px}}
+@media(max-width:900px){
+ body>header nav{display:grid;grid-template-columns:1.15fr repeat(3,1fr);width:100%}
+ body>header nav button{padding:7px 0}
+}
+</style>
+<style>
+/* ==========================================================================
+   奈主控台 NaiConsoles 1.0 · J-CAT 现代和风编辑部配色体系
+   精准参考 J-CAT 现代和风编辑部设计系统：
+   - 浅色默认：#ffffff 纯白画布 + #f7f7f7 浅灰卡 + #f3f3f3 微标 + #1b1b1b 墨黑 + #dadada 细线 + #212121 页脚
+   - 深色模式：衍生自 J-CAT 深炭灰页脚（#1b1b1b / #242424 / #373737）
+   严格满足 WCAG AA 对比度，纯本地衬线 + 无衬线字体栈
+   ========================================================================== */
+
+:root {
+  /* 字体与排版（本地衬线/明朝体 + 清晰无衬线体 + 等宽） */
+  --font-serif: "Georgia", "STSong", "Songti SC", "SimSun", "Times New Roman", serif;
+  --font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --font-mono: "Cascadia Code", "Consolas", "SFMono-Regular", "Liberation Mono", monospace;
+
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 28px;
+
+  --z-sticky: 20;
+  --z-drawer: 40;
+  --z-modal: 60;
+  --z-harness: 75;
+  --z-toast: 90;
+
+  /* J-CAT 默认浅色：极简和风纯白 */
+  --bg-outer: #ececec;
+  --bg-canvas: #ffffff;
+  --bg-surface: #f7f7f7;
+  --bg-tag: #f3f3f3;
+  --bg-elevated: #ffffff;
+  --bg-hover: #efefef;
+  --bg-code: #f5f5f5;
+
+  --text-primary: #1b1b1b;       /* >17:1 on #fff */
+  --text-secondary: #5b5b5b;     /* ~6.7:1 on #fff */
+  --text-muted: #707070;         /* ~5.0:1 on #fff (AA) */
+
+  --border-ink: #1b1b1b;         /* J-CAT 标志性 1px 墨黑分割线 */
+  --border-subtle: #dadada;      /* J-CAT 标志性浅灰细框线 */
+  --border-strong: #999999;
+
+  /* 实心墨黑主按钮 + 全胶囊反色按钮 */
+  --cta-bg: #1b1b1b;
+  --cta-fg: #ffffff;
+  --cta-hover: #333333;
+
+  --accent: #434f56;             /* J-CAT Root Token 暗青灰 */
+  --accent-subtle: #f0f2f4;
+  --focus-ring: #1b1b1b;
+
+  /* 克制和风语义色（绝不使用高饱和荧光色，全部通过 AA 对比度） */
+  --st-review-fg: #2b4c5e;       /* 蓝靛青灰：待验收 */
+  --st-review-bg: #eef3f6;
+  --st-review-bd: #8fa6b3;
+
+  --st-blocked-fg: #a12323;      /* J-CAT 警示朱红 #b32d2d 微调至 AA */
+  --st-blocked-bg: #fdf1f1;
+  --st-blocked-bd: #dca2a2;
+
+  --st-verify-fg: #8a5612;       /* 枯山金赭：状态待核 */
+  --st-verify-bg: #fcf6ea;
+  --st-verify-bd: #c79444;
+
+  --st-progress-fg: #3b4b59;     /* 深石板灰：进行中 */
+  --st-progress-bg: #f1f3f5;
+  --st-progress-bd: #a5b0ba;
+
+  --st-done-fg: #205c40;         /* 松叶墨绿：已完成/正常 */
+  --st-done-bg: #eef6f1;
+  --st-done-bd: #8fc1a7;
+
+  --st-idle-fg: #5b5b5b;
+  --st-idle-bg: #f3f3f3;
+  --st-idle-bd: #cccccc;
+
+  --st-stopped-fg: #525252;
+  --st-stopped-bg: #eeeeee;
+  --st-stopped-bd: #bdbdbd;
+
+  /* 来源标签色 */
+  --src-system-fg: #205c40;
+  --src-system-bg: #f1f7f3;
+  --src-system-bd: #a7cbb7;
+
+  --src-worker-fg: #8a5612;
+  --src-worker-bg: #fcf7ec;
+  --src-worker-bd: #c79444;
+
+  --src-reviewer-fg: #2b4c5e;
+  --src-reviewer-bg: #eff4f7;
+  --src-reviewer-bd: #9cb4c1;
+
+  /* 页脚同源深炭灰 */
+  --footer-bg: #212121;
+  --footer-card: #373737;
+  --footer-fg: #f5f5f5;
+  --footer-muted: #b8b8b8;
+  --footer-line: rgba(255, 255, 255, 0.22);
+
+  --shadow-lg: 0 18px 46px rgba(0, 0, 0, 0.14);
+  --backdrop: rgba(27, 27, 27, 0.42);
+}
+
+[data-theme="dark"] {
+  /* 衍生自 J-CAT #212121 深色页脚与暗调画廊 */
+  --bg-outer: #121212;
+  --bg-canvas: #1b1b1b;
+  --bg-surface: #242424;
+  --bg-tag: #2e2e2e;
+  --bg-elevated: #262626;
+  --bg-hover: #303030;
+  --bg-code: #161616;
+
+  --text-primary: #f3f3f3;       /* >14:1 on #1b1b1b */
+  --text-secondary: #bdbdbd;     /* ~8.5:1 */
+  --text-muted: #9a9a9a;         /* ~5.6:1 */
+
+  --border-ink: #e5e5e5;
+  --border-subtle: #383838;
+  --border-strong: #5c5c5c;
+
+  --cta-bg: #f3f3f3;
+  --cta-fg: #1b1b1b;
+  --cta-hover: #dcdcdc;
+
+  --accent: #9eb3bf;
+  --accent-subtle: rgba(158, 179, 191, 0.14);
+  --focus-ring: #f3f3f3;
+
+  --st-review-fg: #93c5fd;
+  --st-review-bg: rgba(59, 130, 246, 0.14);
+  --st-review-bd: rgba(147, 197, 253, 0.36);
+
+  --st-blocked-fg: #fca5a5;
+  --st-blocked-bg: rgba(220, 38, 38, 0.16);
+  --st-blocked-bd: rgba(252, 165, 165, 0.38);
+
+  --st-verify-fg: #fcd34d;
+  --st-verify-bg: rgba(217, 119, 6, 0.16);
+  --st-verify-bd: #d97706;
+
+  --st-progress-fg: #cbd5e1;
+  --st-progress-bg: rgba(148, 163, 184, 0.14);
+  --st-progress-bd: rgba(203, 213, 225, 0.34);
+
+  --st-done-fg: #86efac;
+  --st-done-bg: rgba(34, 197, 94, 0.14);
+  --st-done-bd: rgba(134, 239, 172, 0.36);
+
+  --st-idle-fg: #c8c8c8;
+  --st-idle-bg: #2d2d2d;
+  --st-idle-bd: #4e4e4e;
+
+  --st-stopped-fg: #bdbdbd;
+  --st-stopped-bg: #2a2a2a;
+  --st-stopped-bd: #4a4a4a;
+
+  --src-system-fg: #86efac;
+  --src-system-bg: rgba(34, 197, 94, 0.12);
+  --src-system-bd: rgba(134, 239, 172, 0.34);
+
+  --src-worker-fg: #fcd34d;
+  --src-worker-bg: rgba(217, 119, 6, 0.15);
+  --src-worker-bd: #d97706;
+
+  --src-reviewer-fg: #93c5fd;
+  --src-reviewer-bg: rgba(59, 130, 246, 0.14);
+  --src-reviewer-bd: rgba(147, 197, 253, 0.36);
+
+  --footer-bg: #141414;
+  --footer-card: #262626;
+  --footer-fg: #f3f3f3;
+  --footer-muted: #9e9e9e;
+  --footer-line: rgba(255, 255, 255, 0.14);
+
+  --shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.6);
+  --backdrop: rgba(0, 0, 0, 0.65);
+}
+
+*{box-sizing:border-box}
+html{color-scheme:light}html[data-theme=dark]{color-scheme:dark}
+body{margin:0;max-width:none;padding:0 0 0 54px;background:var(--bg-canvas);color:var(--text-primary);font-family:var(--font-sans);--line:var(--border-subtle)}
+aside{position:fixed;inset:0 auto 0 0;width:54px;border-right:1px solid var(--line);padding-top:27px;text-align:center;font:bold 22px Georgia}
+aside span{display:block;writing-mode:vertical-rl;margin:40px auto;letter-spacing:.24em;font:12px var(--font-mono)}
+body>header,main,footer{padding:20px clamp(18px,4vw,68px);max-width:1660px;margin:auto}
+body>header{border-bottom:1px solid var(--line)}
+h1,h2,nav button,#heroTitle{font-family:var(--font-serif);font-weight:500}
+nav{display:flex;gap:12px;flex-wrap:wrap}
+button,select,input,section,dialog{border-radius:0;background:var(--bg-canvas);color:inherit}
+button:hover{background:var(--bg-hover)}
+nav button{font-size:17px;border:0;padding:6px 0;border-bottom:2px solid transparent}
+nav button[aria-current=page]{border-color:currentColor;font-weight:bold}
+#actions,.ink{background:var(--cta-bg);color:var(--cta-fg);padding:12px 20px}
+h2{font-size:26px}
+#hero{display:grid;grid-template-columns:2fr 1fr;gap:5vw;padding:6vh 0;align-items:center}
+#heroTitle{font-size:clamp(38px,6vw,86px);overflow-wrap:anywhere;line-height:1.15;margin:22px 0}
+#heroInfo{border-top:1px solid var(--text-primary)}
+#heroInfo .line,dialog .line{padding:12px 0}
+#fields .guidance{background:var(--bg-surface);padding:12px;line-height:1.55}
+#fields .guidance b{font-weight:500}
+#strip,#stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+#strip button{text-align:left;padding:20px;min-height:126px;border-width:1px 0 0 1px;overflow-wrap:anywhere}
+#strip button:focus-visible{outline:2px solid currentColor;outline-offset:-5px}
+#strip button[aria-pressed=true]{border-top:3px solid currentColor;background:var(--bg-surface)}
+#strip strong,#stats strong{display:block;font:24px var(--font-serif);margin-top:8px}
+#stats{background:#212121;color:white;padding:28px 12px;margin-top:28px}
+#stats button{background:transparent;color:inherit;text-align:left;padding:8px 16px;border:0;border-left:1px solid #666}
+#stats button:enabled:hover,#stats button:focus-visible{background:#414141;outline:1px solid white}
+#draftFilters{margin:10px 0;overflow-wrap:anywhere}
+#filters input{min-width:0;max-width:100%}
+#tasks time{display:block;font-size:12px;opacity:.8;margin-top:4px}
+#stats strong{font-size:36px}
+#status,b,a{color:var(--text-primary)}
+#status{font-size:13px}
+#guide{line-height:1.9}
+#views{display:flex;gap:4px;margin:16px 0}
+#views [aria-pressed=true]{background:var(--cta-bg);color:var(--cta-fg)}
+#lanes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;overflow:auto;align-items:start;padding:4px 2px;scroll-snap-type:x proximity}
+#lanes section,#uncertain{padding:10px;background:var(--bg-surface);scroll-snap-align:start}
+#uncertain{border-inline-start:4px solid currentColor;margin-bottom:12px}
+#lanes h3,#uncertain h3{margin:4px 0 12px;font-size:15px}
+#cards article{border:1px solid var(--line);padding:12px;margin-top:8px;background:var(--bg-canvas);overflow-wrap:anywhere}
+#cards article>*{display:block;margin-bottom:6px}
+#cards article strong{font-size:16px}
+#lanes section{min-width:0}
+#cards article[draggable=true]{cursor:grab}
+#cards article.dragging{opacity:.55}
+#cards article.before{box-shadow:inset 0 3px currentColor}
+#cards article.after{box-shadow:inset 0 -3px currentColor}
+#moveStatus:empty{display:block;height:0;overflow:hidden}
+#cards article button{margin:2px 3px 0 0;padding:5px 8px}
+#cards article div{margin-bottom:0}
+#cards article small{font-size:12px;line-height:1.5}
+#cards article strong{font-family:var(--font-mono);font-size:15px}
+#lanes h3{display:flex;align-items:center;gap:6px}
+#lanes h3::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--lane-color,currentColor)}
+#lanes section:nth-child(2){--lane-color:#6093da}
+#lanes section:nth-child(3){--lane-color:#db6b49}
+#lanes section:nth-child(4){--lane-color:#d8a039}
+#lanes section:nth-child(5){--lane-color:#43a584}
+input::placeholder{color:inherit;opacity:.65}
+@media(max-width:1280px){
+ #lanes{gap:8px}
+ #lanes section,#lanes article{padding:7px}
+ #cards article button{padding:5px 7px}
+}
+@media(max-width:1080px){#lanes{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:680px){#lanes{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#laneSwitch{display:none}
+@media(max-width:600px){
+ #lanes{grid-template-columns:1fr}
+ #lanes>section:not(.selectedLane){display:none}
+ #laneSwitch:not(:empty){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:12px 0}
+ #laneSwitch button{padding:9px 0;font-size:13px;min-width:0}
+ #laneSwitch button[aria-pressed=true]{background:var(--cta-bg);color:var(--cta-fg)}
+ #laneSwitch button:focus-visible{outline:2px solid currentColor;outline-offset:-4px}
+}
+@media(max-width:900px){aside{display:none}body{padding:0}#hero{grid-template-columns:1fr;padding:25px 0}#strip,#stats{grid-template-columns:1fr 1fr;row-gap:16px}nav{order:3;width:100%}#strip button{padding:12px;min-height:96px}#strip strong{font-size:18px}}
+@media(max-width:600px){
+ body>header{display:grid;grid-template-columns:1fr auto auto;gap:8px;padding:12px 14px 0}
+ body>header h1{font-size:19px;white-space:nowrap}
+ #theme,#actions{font-size:12px;padding:7px 9px}
+ body>header nav{grid-column:1/-1;justify-content:space-between}
+ nav button{font-size:16px}
+ main{padding:8px 14px}
+ main>.line{display:grid;grid-template-columns:1fr auto;gap:6px;padding:8px 0}
+ #status{grid-column:1/-1;grid-row:2;font-size:12px}
+ #home{display:flex;flex-direction:column}
+ #hero{padding:14px 0;gap:14px}
+ #heroTitle{font-size:32px;margin:8px 0 12px}
+ #heroInfo .line{padding:6px 0;font-size:13px}
+ #stats{order:-1;margin-top:6px;padding:10px 6px;gap:4px;grid-template-columns:repeat(4,minmax(0,1fr))}
+ #stats button{padding:3px 4px;font-size:12px;text-align:center}
+ #stats button:first-child{border:0}
+ #stats strong{font-size:24px;margin-top:3px}
+ #strip button{min-height:74px;padding:10px}
+ #strip strong{font-size:16px}
+ #filters{display:grid;grid-template-columns:1fr auto auto}
+ #filters input{grid-column:1/-1;width:100%}
+ #count{font-size:19px;margin:16px 0}
+}
+#recovery{order:-2;width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;background:#fff2db;color:#653b0c;border:1px solid #dfbf88;text-align:left;margin:8px 0}
+#recovery strong{white-space:nowrap}
+#recovery:hover,#recovery:focus-visible{outline:2px solid #925b1a}
+#recent{margin:24px 0}
+#recent h2{margin:0 0 4px;font-size:22px}
+#activity button{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;text-align:left;padding:14px 2px;border:0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#activity small{grid-column:1/-1}
+#activity button:hover,#activity button:focus-visible{background:var(--bg-surface);text-decoration:underline}
+#parentTask,#fields .dependency{max-width:100%;overflow-wrap:anywhere;text-align:left}
+#fields .dependency{display:flex;width:100%;justify-content:space-between;gap:8px;padding:10px;margin:5px 0}
+#fields .dependency span:last-child{flex-shrink:0}
+#diagnosticText{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.7 var(--font-mono);padding:12px;background:var(--bg-surface)}
+#system summary{cursor:pointer;padding:14px 0}
+#system details{border-block:1px solid var(--line);padding-bottom:8px}
+#copyStatus{display:inline-block;margin:8px}
+@media(min-width:601px) and (max-width:900px){
+ body>header{padding:14px 4vw 8px;row-gap:8px}
+ main{padding:12px 4vw}
+ main>.line{padding:8px 0}
+ #hero{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:20px;padding:14px 0 20px}
+ #heroTitle{font-size:clamp(30px,4.5vw,40px);margin:12px 0 16px}
+ #heroInfo .line{font-size:13px;padding:6px 0}
+ #strip,#stats{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:0}
+ #strip button{min-height:76px;padding:10px}
+ #stats{padding:10px 6px;margin-top:16px}
+ #stats button{padding:4px 10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px}
+ #stats strong{font-size:24px;margin:0}
+}
+@media(min-width:901px){
+ #system{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(300px,1fr);column-gap:32px;align-items:start}
+ #system h2,#system #guide{grid-column:1/-1}
+ #diagnostics .line{padding:12px 0}
+ #system details{padding-bottom:16px}
+ #hero{grid-template-columns:minmax(0,1fr) minmax(350px,42%);padding:18px 0 26px}
+ #heroTitle{font-size:clamp(32px,4vw,56px);margin:12px 0 18px}
+ #heroInfo .line{padding:9px 0}
+ #strip button{min-height:88px;padding:12px 16px}
+ #stats{padding:12px;margin-top:20px}
+ #stats button{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+ #stats strong{font-size:28px;margin:0}
+ #activity{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:36px}
+}
+[hidden]{display:none!important}
+html:has(#detail[open]){overflow:hidden}
+#detail{position:fixed;inset:0 0 0 auto;margin:0;box-sizing:border-box;width:740px;max-width:100%;height:100dvh;max-height:100dvh;padding:0 28px 32px;border:0;border-left:1px solid var(--line);overflow:auto;overscroll-behavior:contain}
+#detail header{z-index:1;gap:8px;padding:14px 0;border-bottom:1px solid var(--line);background:var(--bg-canvas)}
+#detail #copyTask{margin-left:auto}
+#detail button:focus-visible{outline:2px solid currentColor;outline-offset:-4px}
+#heading{display:block;margin:22px 0;font:clamp(22px,3vw,36px)/1.25 var(--font-serif)}
+#close span{display:none}
+@media(max-width:1020px){#detail{width:620px}}
+@media(max-width:600px){
+ #detail{width:100%;border:0;padding:0 14px 24px}
+ #detail header{gap:4px;padding:10px 0}
+ #detail header button{padding:8px;font-size:13px}
+ #close span{display:inline}#close b{display:none}
+}
+@media(min-width:601px) and (prefers-reduced-motion:no-preference){
+ #detail[open]{animation:revealDetail .18s ease-out}
+ @keyframes revealDetail{from{clip-path:inset(0 0 0 100%)}to{clip-path:inset(0)}}
+}
+/* Desktop and embedded navigation share the same four destinations. */
+:root{--signal:#4744ab;--halo:#eeeeff;--font-sans:"Segoe UI","Microsoft YaHei UI",sans-serif}
+html[data-theme=dark]{--bg-canvas:#09090d;--bg-surface:#14141c;--bg-hover:#222230;--bg-elevated:#191923;--text-primary:#f5f5f7;--signal:#b7baff;--halo:#262644;--border-subtle:#343440}
+body>header nav{align-items:center;gap:2px;background:var(--bg-surface);border:1px solid var(--line);border-radius:40px;padding:4px;box-shadow:0 5px 22px #0001}
+body>header nav button{border:0;border-radius:32px;font:500 14px/1.5 var(--font-sans);padding:8px 16px;background:transparent}
+body>header nav button:hover{background:var(--bg-hover)}
+body>header nav button[aria-current=page]{font-weight:700;color:var(--signal);background:var(--halo)}
+body>header nav button:focus-visible{outline:2px solid var(--signal)}
+h1,h2,#heroTitle{font-family:var(--font-sans);font-weight:600}
+#heroTitle{letter-spacing:-.025em}
+#theme,#actions,.ink{border-radius:24px}
+#stats{border-radius:14px;background:#191923}
+#strip button[aria-pressed=true]{border-color:var(--signal);color:var(--signal)}
+@media(min-width:901px){
+ body>header{display:grid;grid-template-columns:1fr auto 1fr;gap:12px}
+ body>header nav{grid-column:2;grid-row:1}
+ #actions,#theme{grid-column:3;grid-row:1;justify-self:end}#theme{margin-right:132px}
+}
+@media(max-width:600px){body>header{padding-bottom:8px}}
+@media(max-width:900px){
+ body>header nav{display:grid;grid-template-columns:1.15fr repeat(3,1fr);width:100%}
+ body>header nav button{padding:7px 0}
+}
+</style>
+<aside aria-hidden="true">奈<span>NAI CONSOLES</span></aside>
+<header><h1>奈主控台</h1><nav aria-label="主导航"><button data-page="home">工作台</button><button data-page="list">任务</button><button data-page="roles">岗位</button><button data-page="system">系统</button></nav>
+<button id="theme" aria-label="切换昼夜主题">昼 / 夜</button><button id="actions">本机管理 ↗</button></header>
+<main><div class="line"><select id="project" aria-label="任务项目"><option value="">全部项目</option></select>
+<span id="status" role="status">正在连接本机服务…</span><button id="refresh">刷新</button></div>
+<div id="home"><button id="recovery" hidden><span>待恢复 · 先核对上次执行记录</span><strong id="recoveryCount"></strong></button><div id="hero"><div><small id="priority">工作流</small><div id="heroTitle">正在读取</div><button class="ink" id="focusOpen" hidden>查看详情 ↗</button></div><div id="heroInfo"></div></div><div id="strip" role="group" aria-label="焦点任务，左右方向键切换"></div><div id="stats"></div><section id="recent" aria-labelledby="recentTitle"><h2 id="recentTitle">最近交付与验收</h2><small>当前版本 · 最近 5 条系统记录</small><div id="activity"></div></section></div>
+<div id="list" hidden><form id="filters"><input id="q" type="search" maxlength="160" placeholder="任务 ID 或负责人" aria-label="搜索任务 ID 或负责人"><input id="worker" maxlength="160" placeholder="精确匹配负责人" aria-label="精确匹配负责人"><select id="state" aria-label="工作流状态"><option value="">全部状态</option></select><button>查询</button><button type="reset" title="清除任务筛选，保留当前项目" aria-label="清除任务筛选，保留当前项目">清除</button></form>
+<div id="draftFilters" hidden><span role="status" id="draftHint"></span> <button id="undoFilters">撤回修改</button></div>
+<h2 id="count" tabindex="-1" aria-describedby="range">工作流任务</h2><div id="views" role="group" aria-label="任务视图"><button id="showList" aria-pressed="true">列表</button><button id="showCards" aria-pressed="false">看板</button></div>
+<section id="tasks"></section>
+<div id="cards" hidden><p id="pageScope"></p><small id="moveStatus" role="status"></small><div id="laneSwitch" role="group" aria-label="切换本页状态列"></div><section hidden id="uncertain"></section><div id="lanes" tabindex="0" aria-label="按状态分组的本页任务"></div></div>
+<div class="line"><button id="prev" disabled>上一页</button><small id="range" role="status"></small><button id="next" disabled>下一页</button></div>
+</div><div id="roles" hidden><h2>岗位报告</h2><p>全局报告 · 不随任务项目筛选，未报告不代表离线。</p><div id="reports"></div></div>
+<div id="system" hidden><h2>系统诊断</h2><section id="diagnostics"></section>
+<details><summary>分享脱敏诊断</summary>
+<small>只复制下方文字。排除任务、项目、账户、路径和错误原文。</small>
+<pre id="diagnosticText">等待首次读取</pre>
+<button id="copyDiagnostics" disabled>复制诊断</button><span id="copyStatus" role="status"></span></details>
+<h2>本机管理</h2><p id="guide">在安装目录双击 <strong>NaiConsoles.cmd</strong>，可新建任务、验收交付、调整项目及管理加密备份。<br>本页面只读。数据按需读取，点击刷新查看最新状态。读取成功不代表任务获准执行。</p></div></main>
+<dialog id="detail" aria-labelledby="heading"><header><button id="close" autofocus><span>← 返回</span><b>关闭</b></button><button id="copyTask" disabled>复制 ID</button><button id="reloadDetail">重新读取</button></header><strong id="heading">任务详情</strong>
+<button hidden id="parentTask">← 返回上级任务</button><div id="fields"></div><h2>操作历史</h2><div id="events"></div><button hidden id="older">更早记录</button></dialog>
+<footer>只读概览 · 刷新不会派发或恢复任务　<a id="board" hidden href="/index.html">打开协作看板 ↗</a></footer>
+<script>
+const el=id=>document.getElementById(id), embedded=parent!==window;
+let pending=0,timer,lastQuery={},lastRead='',query={limit:25,offset:0};
+function statusText(t){
+ return (labels[t.status]||t.status)+(t.authorization_issue?' · 授权异常':t.execution_enabled===false && t.status!=='cancelled'?' · 暂停领取':'');
+}
+const labels={cancelled:'已撤销',recovery_required:'待恢复',execution_authorization:'执行授权变更',submitted:'已提交',claimed:'已领取',running:'进行中',result:'待验收',accepted:'已验收',blocked:'受阻',stopped:'已停止',paused:'已暂停'};
+function row(id,left,right=''){
+ const r=document.createElement('div');r.className='line';
+ for(const [tag,text] of [['span',left],['b',right]]){const n=document.createElement(tag);n.textContent=text;r.append(n)}
+ el(id).append(r);return r
+}
+const dateOf=t=>t==null?'未记录':new Date(typeof t==='number'?t*1000:t).toLocaleString();
+const modal=el('detail');
+let current=null;
+const parents=[];
+el('parentTask').onclick=()=>{
+ const parent=parents.pop();
+ if(parent)showDetail(parent.task_id,0,parent)
+};
+const eventNames={
+ submitted_legacy:'已提交',started:'开始执行',progress:'更新进展',checkpoint:'记录检查点',
+ artifact_write:'写入交付文件',result:'提交交付',result_rejected:'退回交付',accepted:'验收通过',
+ owner_analysis:'验收人分析',revised:'修订任务',lease_expired:'领取已过期',recovered:'任务恢复',
+ snapshot_lease_invalidated:'恢复后需复核',entry_requirements:'登记前置条件',
+ entry_requirements_required:'等待核对前置条件',original_entry_readback:'回读原始记录',
+ dependency_ready:'依赖已就绪',handoff_reconciled:'已核对交接',handoff_superseded:'交接已替换',
+ board_handoff_superseded:'看板交接已替换'
+};
+function eventTitle(e){
+ if(e.kind==='execution_authorization'){
+  return ({pause:'暂停领取',resume:'恢复领取',cancel:'撤销任务'})[e.decision]||'执行授权变更'
+ }
+ return Object.hasOwn(eventNames,e.kind)?eventNames[e.kind]:Object.hasOwn(labels,e.kind)?labels[e.kind]:'其他记录'
+}
+let reportRevision=null,historyHead=null;
+el('copyTask').onclick=async()=>{
+ const id=current?.task_id,button=el('copyTask');
+ if(!id||el('heading').textContent!==id)return;
+ try{
+  await navigator.clipboard.writeText(id);
+  if(current?.task_id===id)button.textContent='已复制'
+ }catch{
+  if(current?.task_id!==id||el('heading').textContent!==id)return;
+  const selection=window.getSelection();
+  selection.selectAllChildren(el('heading'));
+  button.textContent='按 Ctrl+C 复制'
+ }
+};
+el('reloadDetail').onclick=()=>{if(current)showDetail(current.task_id,0,reportRevision)};
+function showDetail(id,before=0,revision=null){
+ if(!before){
+  reportRevision=revision;historyHead=null;
+  el('fields').replaceChildren();el('events').replaceChildren();modal.scrollTop=0
+ }
+ el('copyTask').disabled=true;el('copyTask').textContent='复制 ID';
+ el('reloadDetail').disabled=true;
+ // Reports are global and prerequisites may belong to another project.
+ current={task_id:id,before,project:parents.length||!el('roles').hidden?'':query.project||''};
+ el('parentTask').hidden=!parents.length;
+ el('parentTask').textContent=parents.length?'← 返回 '+parents[parents.length-1].task_id:'返回上级任务';
+ if(!modal.open){detailScroll=window.scrollY;modal.showModal()}
+ el('heading').textContent=id+' · 正在读取';
+ el('older').hidden=true;
+ refresh()
+}
+el('close').onclick=()=>{modal.close();clearDetail()};
+let detailScroll=0;
+function clearDetail(){if(!modal.open&&current){window.scrollTo(0,detailScroll);current=null;parents.length=0;++pending;clearTimeout(timer)}} modal.onclose=clearDetail;
+function taskGuidance(t){
+ if(t.authorization_issue)return '授权记录异常，请核对工作库和备份。';
+ switch(t.status){
+  case 'result':return '请原验收人在本机打开 ReviewTask.cmd，核对本轮范围、验收标准和交付原件。';
+  case 'accepted':return '本轮已验收，可在操作历史中核对验收记录。';
+  case 'cancelled':case 'stopped':return '本轮已结束，请核对操作历史。刷新不会恢复任务。';
+  case 'blocked':return '请向负责人确认阻碍和解除条件，再核对最新进展。';
+  case 'recovery_required':return '请先核查上次执行结果，避免重复提交或执行。';
+  case 'running':case 'claimed':return '请核对负责人最近的操作记录。领取记录不能证明任务仍在执行。';
+  case 'paused':return '请在本机管理中确认暂停原因和恢复条件。';
+  case 'submitted':{
+   const deps=t.dependencies||[],states=t.dependency_states;
+   if(deps.length&&(!Array.isArray(states)||states.length!==deps.length||
+      deps.some((id,i)=>states[i]?.task_id!==id||states[i].status!=='accepted')))
+    return '请先核对下方尚未验收或状态不明的前置任务。';
+   if(t.execution_enabled===false)return '领取已暂停，请在本机管理中确认恢复条件。';
+   return '等待负责人领取。提交任务不会自动启动执行。'
+  }
+  default:return '状态待核，请重新读取任务并核对操作历史。'
+ }
+}
+function displayTask(data){
+ const t=data.detail;
+ if(!current)return;
+ el('reloadDetail').disabled=false;
+ if(!t||t.task_id!==current.task_id){
+  el('fields').replaceChildren();el('events').replaceChildren();
+  el('heading').textContent=data.error||data.issues?.workflow||(current.project?(data.project_issue||'当前项目中未找到此任务，请返回并刷新列表'):'未找到此任务');return
+ }
+ if(reportRevision&&(t.scope_version!==reportRevision.scope_version||t.package_generation!==reportRevision.package_generation)){
+  el('fields').replaceChildren();el('events').replaceChildren();
+  el('heading').textContent='任务版本已变化，请关闭后刷新当前页面';return
+ }
+ if(current.before&&(historyHead==null||t.history_head!==historyHead)){
+  el('fields').replaceChildren();el('events').replaceChildren();
+  el('heading').textContent='操作历史已变化，请重新读取';modal.scrollTop=0;return
+ }
+ historyHead=t.history_head;
+ el('heading').textContent=t.task_id;el('copyTask').disabled=false;
+ el('fields').replaceChildren();
+ row('fields','下一步建议 · 根据系统状态',taskGuidance(t)).classList.add('guidance');
+ for(const [k,v] of [['状态',statusText(t)],['负责人',t.worker],['验收人',t.acceptor],
+  ['所属项目',data.project_issue?'无法读取':(t.project||'未关联')],['范围版本',t.scope_version],['当前代次',t.package_generation],['最近更新',dateOf(t.updated_at)],
+  ['实际接受者',t.accepted_by||'尚无记录']])row('fields',k,v??'未提供');
+ const deps=t.dependencies||[],states=t.dependency_states;
+ if(!deps.length)row('fields','前置任务','无');
+ else if(!Array.isArray(states)||states.length!==deps.length)row('fields','前置任务 · 状态不可用',deps.join('、'));
+ else{
+  const accepted=states.filter((d,i)=>d?.task_id===deps[i]&&d.status==='accepted').length;
+  row('fields','前置任务','已验收 '+accepted+' / '+deps.length);
+  deps.forEach((id,i)=>{
+   const d=states[i];
+   if(!d||d.task_id!==id){row('fields',id,'未找到');return}
+   if(id===t.task_id||parents.some(p=>p.task_id===id)){row('fields',id,'循环依赖');return}
+   const button=document.createElement('button'),key=document.createElement('span'),status=document.createElement('span');
+   button.className='dependency';key.textContent=id;
+   status.textContent=(Object.hasOwn(labels,d.status)?labels[d.status]:'状态待核')+' ↗';
+   button.append(key,status);
+   button.onclick=()=>{
+    parents.push({task_id:t.task_id,scope_version:t.scope_version,package_generation:t.package_generation});
+    showDetail(id,0,d)
+   };
+   el('fields').append(button)
+  })
+ }
+ if(!current.before)el('events').replaceChildren();
+ for(const e of t.history)row('events',dateOf(e.created_at)+' · '+(e.actor==='legacy_submitter_unknown'?'提交人未记录':e.actor||'未记录'),
+   (e.package_generation?(e.package_generation===t.package_generation?'本轮 · ':'历史 · ')+'第 '+e.package_generation+' 版 · ':'版本未记录 · ')+eventTitle(e));
+ if(!t.history.length)row('events','暂无记录');
+ el('older').hidden=!t.before;
+ el('older').onclick=()=>showDetail(t.task_id,t.before)
+}
+function navigate(page){
+ for(const tab of document.querySelectorAll('[data-page]')){
+  const active=tab.dataset.page===page;
+  el(tab.dataset.page).hidden=!active;
+  if(active)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current')
+ }
+ el('project').hidden=['roles','system'].includes(page)
+}
+document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
+el('actions').onclick=()=>navigate('system');
+el('theme').onclick=()=>{const doc=document.documentElement;doc.dataset.theme=doc.dataset.theme==='dark'?'light':'dark'};
+navigate('home');
+function diagnosticSummary(data,connection){
+ const issues=data?.issues||{};
+ const version=/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(String(data?.host_version))?String(data.host_version):'未知';
+ const lines=['奈主控台 · '+(embedded?'内嵌侧栏':'本机网页'),'服务版本 · '+version,'读取状态 · '+connection];
+ for(const [key,label] of [['workflow','任务库'],['projects','项目关联'],['board','岗位报告']]){
+  const unknown=!data||!data.issues||(key==='projects'&&issues.workflow);
+  lines.push(label+' · '+(unknown?'未核实':issues[key]?'读取失败':'可读取'))
+ }
+ el('diagnosticText').textContent=lines.join('\n');
+ el('copyDiagnostics').disabled=false;
+ el('copyStatus').textContent=''
+}
+el('copyDiagnostics').onclick=async()=>{
+ const node=el('diagnosticText'),text=node.textContent;
+ try{
+  await navigator.clipboard.writeText(text);
+  if(node.textContent===text)el('copyStatus').textContent='已复制'
+ }catch{
+  if(node.textContent!==text)return;
+  window.getSelection().selectAllChildren(node);
+  el('copyStatus').textContent='已选中，请按 Ctrl+C'
+ }
+};
+function workspace(d){
+ diagnosticSummary(d,d.health==='degraded'?'部分可用':!d.distribution?'版本不兼容':'上次读取成功');
+ const issues=d.issues||{},focus=d.focus||d.tasks||[],counts=d.distribution||{};
+ el('diagnostics').replaceChildren();
+ row('diagnostics','本机服务',!d.distribution&&!issues.workflow?'旧版服务仍在运行，请完全退出并重开桌面端':d.health==='degraded'?'部分可用':'上次读取成功');
+ row('diagnostics','本机服务版本',d.host_version||'未提供');
+ row('diagnostics','工作库',issues.workflow||('共 '+d.total+' 条'));
+ row('diagnostics','项目关联',issues.workflow?'未核实':issues.projects||'可读取');
+ row('diagnostics','岗位',issues.board||('已配置 '+d.role_count+' 个'));
+ row('diagnostics','数据读取时间',dateOf(d.observed_at));
+ const feed=el('activity');
+ feed.replaceChildren();
+ if(!Array.isArray(d.activity))row('activity','交付记录暂不可用');
+ else if(!d.activity.length)row('activity','当前范围暂无交付或验收记录');
+ else for(const entry of d.activity){
+  const button=document.createElement('button'),id=document.createElement('strong'),action=document.createElement('span'),meta=document.createElement('small');
+  id.textContent=entry.task_id;
+  action.textContent=eventTitle(entry)+' ↗';
+  meta.textContent=[entry.project||'未关联','第 '+entry.package_generation+' 版',dateOf(entry.created_at)].join(' · ');
+  button.append(id,action,meta);
+  button.onclick=()=>showDetail(entry.task_id,0,entry);
+  feed.append(button)
+ }
+ el('stats').replaceChildren();
+ function openStatus(key,title){
+   el('q').value=el('worker').value='';
+   const state=el('state');
+   if(!Array.from(state.options).some(o=>o.value===key))state.add(new Option(title,key));
+   state.value=key;
+   navigate('list');
+   el('filters').requestSubmit();
+   state.focus()
+ }
+ const recovery=el('recovery');
+ recovery.hidden=!!(issues.workflow||issues.projects)||!(counts.recovery_required>0);
+ el('recoveryCount').textContent=recovery.hidden?'':counts.recovery_required+' 项 ↗';
+ recovery.onclick=()=>openStatus('recovery_required','待恢复');
+ for(const [key,title] of [['result','待验收'],['blocked','受阻'],['running','进行中'],['accepted','已验收']]){
+  const box=document.createElement('button'),num=document.createElement('strong');
+  box.disabled=!!issues.workflow||!d.distribution;
+  box.onclick=()=>openStatus(key,title);
+  box.textContent=title;num.textContent=issues.workflow||!d.distribution?'—':counts[key]||0;box.append(num);el('stats').append(box)
+ }
+ function select(i){
+  const t=focus[i];el('heroInfo').replaceChildren();el('focusOpen').hidden=!t;
+  el('heroTitle').textContent=t?.task_id||(issues.workflow||issues.projects?'暂时无法读取':'暂无任务');
+  el('heroTitle').classList.toggle('long-id',Array.from(t?.task_id||'').length>16);
+  el('priority').textContent=t?.authorization_issue?'授权异常 · 需先核查':t?({result:'等待验收人核对',blocked:'受阻 · 需要关注',recovery_required:'待恢复 · 需要核对'}[t.status]||'最近更新'):'工作流';
+  if(t){
+   row('heroInfo','项目',d.project_issue?'未知':t.project||'未关联');
+   row('heroInfo','状态',statusText(t));
+   row('heroInfo','负责人',t.worker||'未分配');
+   row('heroInfo','更新时间',dateOf(t.updated_at));
+   const hint=t.authorization_issue?taskGuidance(t):{result:'在本机管理中核对交付原件与验收标准',blocked:'查看操作历史，核对阻碍原因和补交要求',recovery_required:'核对上次执行记录与已有产物，避免重复执行'}[t.status];
+   if(hint)row('heroInfo','建议下一步',hint);
+   el('focusOpen').onclick=()=>showDetail(t.task_id)
+  }else row('heroInfo',issues.workflow||issues.projects||'可以从本机管理窗口新建任务。');
+  Array.from(el('strip').children).forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)))
+ }
+ el('strip').replaceChildren();
+ const compactIds=focus.map(t=>{
+   const chars=Array.from(t.task_id);
+   return chars.length>20?chars.slice(0,8).join('')+'…'+chars.slice(-9).join(''):t.task_id
+ });
+ focus.forEach((t,i)=>{
+  const b=document.createElement('button'),name=document.createElement('strong');
+  b.textContent='0'+(i+1)+' / '+(t.authorization_issue?'授权异常':statusText(t));name.textContent=t.task_id;
+  if(Array.from(t.task_id).length>16){
+    name.classList.add('long-id');
+    b.title=t.task_id;
+    b.setAttribute('aria-label',b.textContent+' '+t.task_id);
+    if(compactIds.indexOf(compactIds[i])===compactIds.lastIndexOf(compactIds[i]))name.textContent=compactIds[i]
+  }
+  b.append(name);b.onclick=()=>select(i);
+  b.onkeydown=e=>{
+   if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||focus.length<2)return;
+   const columns=matchMedia('(max-width:900px)').matches?2:4;
+   let next;
+   switch(e.key){
+    case 'ArrowLeft':next=(i+focus.length-1)%focus.length;break;
+    case 'ArrowRight':next=(i+1)%focus.length;break;
+    case 'ArrowUp':next=i-columns;break;
+    case 'ArrowDown':next=i+columns;break;
+    case 'Home':next=0;break;
+    case 'End':next=focus.length-1;break;
+    default:return
+   }
+   if(next<0||next>=focus.length)return;
+   e.preventDefault();select(next);el('strip').children[next].focus()
+  };
+  el('strip').append(b)
+ });
+ select(0)
+}
+function renderReports(d){
+ const root=el('reports');root.replaceChildren();
+ if(d.issues?.board){row('reports',d.issues.board);return}
+ if(!d.reports.length)row('reports',d.role_count===0?'尚未绑定岗位':'暂无岗位报告');
+ for(const r of d.reports){
+  if(!r.entries){row('reports',r.role,r.count+' 项');continue}
+  const card=document.createElement('section');root.append(card);
+  const title=document.createElement('h3');title.textContent=r.role;card.append(title);
+  const time=document.createElement('p');time.textContent=r.reported?'最近上报 · '+dateOf(r.reported_at):'尚未上报';card.append(time);
+  for(const [key,label] of [['linked','已关联'],['unlinked','未关联'],['stale','已过期或解除绑定'],['unknown','工作库不可用 · 待核对']]){
+   const items=r.entries.filter(t=>t.link===key);if(!items.length)continue;
+   const group=document.createElement('details');group.open=items.length<=5;
+   const summary=document.createElement('summary');summary.textContent=label+' · '+items.length+' 项';
+   group.append(summary);card.append(group);
+   for(const item of items){
+    const line=document.createElement('div');line.className='line';
+    const name=document.createElement('span');name.textContent=item.task_id;line.append(name);
+    if(key==='linked'){
+     const b=document.createElement('button');b.textContent='查看任务';b.setAttribute('aria-label','查看 '+item.task_id+' 详情');
+     b.onclick=()=>showDetail(item.task_id,0,item);line.append(b)
+    }
+    group.append(line)
+   }
+  }
+ }
+ if(d.historical_report_tasks)row('reports','历史岗位记录 · 不计入当前岗位',d.historical_report_tasks+' 项')
+}
+function switchView(cards){
+ el('tasks').hidden=cards;el('cards').hidden=!cards;
+ el('showList').setAttribute('aria-pressed',String(!cards));
+ el('showCards').setAttribute('aria-pressed',String(cards))
+}
+el('showList').onclick=()=>switchView(false);
+el('showCards').onclick=()=>switchView(true);
+function clearCards(message){
+ el('laneSwitch').replaceChildren();
+ el('moveStatus').textContent='';
+ el('pageScope').textContent=message;
+ el('uncertain').hidden=true;
+ el('uncertain').replaceChildren();
+ el('lanes').replaceChildren()
+}
+let preferredLane=null;
+function renderCards(data){
+ const restoreFocus=el('laneSwitch').contains(document.activeElement);
+ let firstAvailable,preferred;
+ clearCards(data.issues?.workflow||'当前筛选没有任务');
+ if(!data.tasks.length||data.issues?.workflow)return;
+ el('pageScope').textContent='仅本页 '+el('range').textContent+' · 同列拖动或按 ↑ ↓ 调整显示顺序，重新查询后恢复。';
+ let dragged=null,marked=null;
+ function unmark(){marked?.classList.remove('before','after');marked=null}
+ function endDrag(){unmark();dragged?.classList.remove('dragging');dragged=null}
+ const groups=[['未开始','submitted','claimed'],['进行中','running'],['受阻','blocked'],
+               ['待验收','result'],['已完成','accepted'],['已停止','cancelled','stopped']];
+ const remaining=new Set(data.tasks);
+ function addLane(lane,name,items){
+  const title=document.createElement('h3');
+  title.textContent=name+' · '+items.length;lane.append(title);
+  const cards=document.createElement('div');lane.append(cards);
+  function update(moved){
+   if(moved)el('moveStatus').textContent=name+' · '+moved.querySelector('strong').textContent+' 已移至第 '+([...cards.children].indexOf(moved)+1)+' 位，共 '+cards.children.length+' 项';
+   for(const card of cards.children){
+    card.querySelector('.up').disabled=!card.previousElementSibling;
+    card.querySelector('.down').disabled=!card.nextElementSibling
+   }
+  }
+  for(const t of items){
+   remaining.delete(t);
+   const card=document.createElement('article');cards.append(card);
+   function add(tag,value){
+    const node=document.createElement(tag);node.textContent=value;card.append(node);return node
+   }
+   add('strong',t.task_id);
+   if(items.length>1){
+    card.draggable=true;
+    card.ondragstart=e=>{
+     endDrag();dragged=card;card.classList.add('dragging');
+     e.dataTransfer.effectAllowed='move';
+     e.dataTransfer.setData('application/x-nai-order','move')
+    };
+    card.ondragend=endDrag;
+    card.ondragover=e=>{
+     if(!dragged||dragged.parentNode!==cards||dragged===card)return;
+     e.preventDefault();e.dataTransfer.dropEffect='move';
+     unmark();marked=card;
+     const rect=card.getBoundingClientRect();
+     card.classList.add(e.clientY<rect.top+rect.height/2?'before':'after')
+    };
+    card.ondragleave=e=>{if(marked===card&&!card.contains(e.relatedTarget))unmark()};
+    card.ondrop=e=>{
+     if(!dragged||dragged.parentNode!==cards||marked!==card)return;
+     e.preventDefault();
+     cards.insertBefore(dragged,card.classList.contains('before')?card:card.nextElementSibling);
+     update(dragged);endDrag()
+    }
+   }
+   add('b',statusText(t));
+   add('span',(data.project_issue?'项目未知':t.project||'未关联')+' · '+(t.worker||'未分配'));
+   const stamp=add('small',dateOf(t.updated_at));
+   stamp.setAttribute('aria-label','更新于 '+stamp.textContent);
+   const controls=add('div','');
+   for(const [key,label] of [['open','详情'],['up','↑'],['down','↓']]){
+    const b=document.createElement('button');controls.append(b);b.className=key;b.textContent=label;
+    b.setAttribute('aria-label',({open:'查看详情',up:'上移',down:'下移'})[key]+' '+t.task_id);
+    b.onclick=()=>{
+     if(key==='open')return showDetail(t.task_id);
+     if(key==='up')cards.insertBefore(card,card.previousElementSibling);
+     else cards.insertBefore(card.nextElementSibling,card);
+     update(card);(b.disabled?controls.firstChild:b).focus()
+    }
+   }
+  }
+  update()
+ }
+ for(const [name,...states] of groups){
+  const lane=document.createElement('section');el('lanes').append(lane);
+  const items=data.tasks.filter(t=>states.includes(t.status));
+  addLane(lane,name,items);
+  const toggle=document.createElement('button');
+  toggle.textContent=name+' '+items.length;
+  toggle.disabled=!items.length;
+  toggle.setAttribute('aria-pressed','false');
+  function selectLane(){
+   el('moveStatus').textContent='';
+   for(const panel of el('lanes').children)panel.classList.toggle('selectedLane',panel===lane);
+   for(const button of el('laneSwitch').children)button.setAttribute('aria-pressed',String(button===toggle))
+  }
+  toggle.onclick=()=>{preferredLane=name;selectLane()};
+  el('laneSwitch').append(toggle);
+  if(items.length){
+   firstAvailable??={toggle,selectLane};
+   if(name===preferredLane)preferred={toggle,selectLane}
+  }
+ }
+ const active=preferred||firstAvailable;
+ active?.selectLane();
+ if(restoreFocus)(active?.toggle||el('showCards')).focus({preventScroll:true});
+ if(remaining.size){
+  el('uncertain').hidden=false;
+  addLane(el('uncertain'),'状态待核 · 需恢复或状态未识别',[...remaining])
+ }
+}
+let listRevision, listMoved=false;
+function render(d){
+ clearTimeout(timer);
+ if(d.error){
+  diagnosticSummary(null,'读取失败');
+  const changed=lastRead&&scopeChanged();
+  el('status').className='bad';
+  el('status').textContent=d.error+(changed?' · 当前筛选未加载，其他区域可能显示旧数据':lastRead?' · 上次读取 '+lastRead+'，显示旧数据':' · 尚无可用数据');
+  el('diagnostics').replaceChildren();
+  el('diagnostics').dataset.failed='1';
+  row('diagnostics','读取失败',d.error);
+  row('diagnostics','恢复步骤',embedded?'点击刷新。仍无法连接时，请关闭并重新打开主控台侧栏。':'确认本机主控台正在运行，再点击刷新。若端口已变，请从桌面端重新打开页面。');
+  if(current)displayTask(d);
+  return
+ }
+ if(current){
+  displayTask(d);
+  if(d.detail&&el('diagnostics').dataset.failed){
+   diagnosticSummary(null,'详情已恢复，总览待刷新');
+   el('status').textContent='已读取详情 · 总览仍需刷新';
+   el('diagnostics').replaceChildren();row('diagnostics','详情已恢复','点击刷新以重新读取总览和系统状态')
+  }
+  return
+ }
+ delete el('diagnostics').dataset.failed;
+ el('status').className='';
+ if(query.offset&&listRevision&&d.list_revision&&listRevision!==d.list_revision){
+  query.offset=0;listMoved=true;refresh();return
+ }
+ listRevision=d.list_revision;
+ if(filtersChanged())preferredLane=null;
+ lastQuery={...query};lastRead=dateOf(d.observed_at||new Date());
+ el('status').textContent='上次读取成功 · '+lastRead;
+ if(listMoved&&!d.issues?.workflow){
+  el('status').textContent+=' · 列表已变化，已返回第一页';listMoved=false
+ }
+ workspace(d);
+ const errors=d.issues||{};if(!d.distribution&&!errors.workflow){el('status').className='bad';el('status').textContent='旧版服务 · 仅展示当前页，统计暂不可用。请完全退出并重开桌面端'}
+ if(d.health==='degraded'){el('status').className='bad';el('status').textContent='部分数据不可用 · '+Object.values(errors).join(' / ')}
+ const n=d.matched??d.total,off=d.offset||0;
+ const scopeError=query.project&&d.project_issue?'项目范围无法核实，请修复配置或选择「全部项目」。':'';
+ el('count').textContent=errors.workflow?'工作流任务 · 无法读取':scopeError||'工作流任务 · 匹配 '+n+' / 全部 '+d.total;
+ el('prev').disabled=!off||!!errors.workflow;el('next').disabled=!d.has_more;
+ el('range').textContent=d.tasks.length?(off+1)+' – '+(off+d.tasks.length)+' / '+n:'';
+ const sel=el('state'),old=sel.value;
+ sel.replaceChildren(new Option('全部状态',''));
+ for(const k of new Set([...Object.keys(d.status_counts||{}),old,query.status]))if(k)sel.add(new Option(labels[k]||k,k));
+ sel.value=old;
+ const projects=el('project'),selected=query.project||'';
+ projects.replaceChildren(new Option('全部项目',''));
+ for(const [name,count] of Object.entries(d.projects||{}))projects.add(new Option(name+' · '+count,name));
+ if(selected&&!Object.hasOwn(d.projects||{},selected))projects.add(new Option(selected+' · 当前不可用',selected));
+ projects.value=selected;projects.title=selected;
+ el('tasks').replaceChildren();el('reports').replaceChildren();
+ for(const t of d.tasks){
+ const r=row('tasks',t.task_id+' · '+(d.project_issue?'项目未知':t.project||'未关联')+' · '+(t.worker||'未分配'),statusText(t));
+ const time=document.createElement('time');time.textContent='更新于 '+dateOf(t.updated_at);r.firstChild.append(time);
+ const b=document.createElement('button');b.textContent='详情';b.setAttribute('aria-label','查看 '+t.task_id+' 详情');b.onclick=()=>showDetail(t.task_id);r.append(b)
+ }
+ if(errors.workflow||scopeError)row('tasks',errors.workflow||scopeError);else if(!d.tasks.length)row('tasks',d.total?'没有匹配记录，请调整筛选或返回首页。':'暂无任务。提交工作流任务后在这里查看进度。');
+ renderCards(d);
+ renderReports(d);
+}
+function send(method,params,id){parent.postMessage({jsonrpc:'2.0',method,params,id},'*')}
+function scopeChanged(){return filtersChanged()||(query.offset||0)!==(lastQuery.offset||0)}
+function filtersChanged(){return ['q','worker','status','project'].some(k=>(query[k]||'')!==(lastQuery[k]||''))}
+async function refresh(){
+ clearTimeout(timer);const id=++pending,args={...query,...current};
+ if(!current){
+  el('status').textContent='正在读取…';
+  if(lastRead&&scopeChanged()){
+   el('tasks').replaceChildren();el('range').textContent='';
+   clearCards('当前筛选尚无读取结果');
+   el('count').textContent='当前筛选尚无读取结果';
+   if([el('prev'),el('next')].includes(document.activeElement))el('count').focus();
+   el('prev').disabled=el('next').disabled=true;
+   if(query.project!==lastQuery.project){
+    for(const id of ['heroInfo','stats','strip','activity'])el(id).replaceChildren();
+    el('recovery').hidden=true;el('focusOpen').hidden=true;el('priority').textContent='工作流';el('heroTitle').classList.remove('long-id');el('heroTitle').textContent='当前项目尚无读取结果'
+   }
+  }
+ }
+ timer=setTimeout(()=>{if(id===pending){++pending;render({error:'连接超时，请重试'})}},6000);
+ if(embedded)return send('tools/call',{name:'open_nai_console_preview',arguments:args},id);
+ try{const r=await fetch('/api/console?'+new URLSearchParams(args),{cache:'no-store'});if(r.status===400){if(id===pending)render({error:'查询参数无效，请重置筛选'});return}if(!r.ok){if(id===pending)render({error:'服务返回错误（'+r.status+'），请重试'});return}const d=await r.json();if(id===pending)render(d)}
+ catch{if(id===pending)render({error:'连接失败，请刷新。若已重启服务，请重新打开看板'})}
+}
+el('refresh').onclick=refresh;
+function draftValues(){
+ return {q:el('q').value.trim(),status:el('state').value,worker:el('worker').value.trim()}
+}
+function showDraft(){
+ const changed=Object.entries(draftValues()).some(([key,value])=>value!==(query[key]||''));
+ el('draftFilters').hidden=!changed;
+ if(!changed)return;
+ const active=[query.q&&'搜索「'+query.q+'」',query.worker&&'负责人「'+query.worker+'」',query.status&&(labels[query.status]||query.status)].filter(Boolean);
+ el('draftHint').textContent='修改尚未应用，点击「查询」生效。当前项目内的查询条件为'+(active.join(' · ')||'不限')+'。'
+}
+el('filters').oninput=showDraft;
+el('filters').onchange=showDraft;
+el('undoFilters').onclick=()=>{
+ el('q').value=query.q||'';el('worker').value=query.worker||'';
+ el('state').value=query.status||'';showDraft();el('q').focus()
+};
+el('filters').onsubmit=e=>{e.preventDefault();query={...draftValues(),project:el('project').value,limit:25,offset:0};showDraft();refresh()};
+el('project').onchange=()=>{el('project').title=el('project').value;query={...query,project:el('project').value,offset:0};refresh()};
+el('filters').onreset=()=>{query={project:el('project').value,limit:25,offset:0};el('draftFilters').hidden=true;refresh()};
+el('prev').onclick=()=>{query.offset=Math.max(0,query.offset-query.limit);refresh()};
+el('next').onclick=()=>{query.offset+=query.limit;refresh()};
+if(embedded){
+ addEventListener('message',e=>{
+ if(e.source!==parent||e.data?.jsonrpc!=='2.0')return;
+ const m=e.data;
+ if(m.id==='init'&&m.result){send('ui/notifications/initialized',{});refresh()}
+ else if(m.method==='ui/notifications/tool-result'&&m.params?.structuredContent&&!pending)render(m.params.structuredContent);
+ else if(m.id===pending)render(m.result?.structuredContent||{error:'无法读取，请重新打开主控台'})
+ });
+ timer=setTimeout(()=>render({error:'桌面端未连接，请重新打开'}),6000);
+ send('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'nai-sidebar-preview',version:'0.4.56'},appCapabilities:{}},'init')
+}else{el('board').hidden=false;refresh()}
+</script></html>

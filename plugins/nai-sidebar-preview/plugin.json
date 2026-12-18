@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "nai-sidebar-preview",
+  "version": "0.4.56",
+  "description": "Read-only local prototype for the NaiConsoles global sidebar entry. Reads local task status and report counts.",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "奈主控台",
+        "shortDescription": "本机任务和岗位报告只读概览",
+        "category": "Productivity",
+        "capabilities": ["Read"],
+        "logo": "./ui/icon.svg",
+        "composerIcon": "./ui/icon.svg"
+      }
+    }
+  }
+}

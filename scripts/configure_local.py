@@ -2,19 +2,50 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
+
+
+def _publish(staged: Path, path: Path) -> str:
+    # Both operations fail if another initializer published first.
+    try:
+        if os.name == "nt":
+            staged.rename(path)
+        else:
+            os.link(staged, path)
+    except FileExistsError:
+        return "preserved"
+    return "created"
 
 
 def _write_if_missing(path: Path, value: object) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with path.open("x", encoding="utf-8", newline="\n") as stream:
+    if path.exists():
+        return "preserved"
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".nai-init-") as folder:
+        staged = Path(folder) / path.name
+        with staged.open("x", encoding="utf-8", newline="\n") as stream:
             json.dump(value, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
-    except FileExistsError:
-        return "preserved"
-    return "created"
+            stream.flush()
+            os.fsync(stream.fileno())
+        return _publish(staged, path)
+
+
+def desktop_config(root: Path, python: Path):
+    return {
+        "mcpServers": {"control_console": {
+            "command": str(python),
+            "args": ["-X", "utf8", "-B", str(root / "plugins/control-console/server.py"),
+                     "--desktop-read-only", "--project-root", str(root), "--state", "var/workflow.sqlite3",
+                     "--board-bindings", "var/config/board-bindings.json",
+                     "--board-roles", "var/board/roles.json",
+                     "--board-cli", "web-board/submit_progress.py",
+                     "--dispatch-bindings", "var/config/dispatch-bindings.json"],
+            "cwd": str(root)
+        }}}
 
 
 def initialize(root: Path, python: Path) -> dict[str, str]:
@@ -33,17 +64,7 @@ def initialize(root: Path, python: Path) -> dict[str, str]:
         "var/config/controller-hook-policy.json": {"session_ids": [], "responsibility_bindings": {}},
     }
     result = {name: _write_if_missing(root / name, value) for name, value in configs.items()}
-    mcp = {
-        "mcpServers": {"control_console": {
-            "command": str(python),
-            "args": ["-X", "utf8", "-B", str(root / "plugins/control-console/server.py"),
-                     "--project-root", str(root), "--state", "var/workflow.sqlite3",
-                     "--board-bindings", "var/config/board-bindings.json",
-                     "--board-roles", "var/board/roles.json",
-                     "--board-cli", "web-board/submit_progress.py",
-                     "--dispatch-bindings", "var/config/dispatch-bindings.json"],
-            "cwd": str(root)
-        }}}
+    mcp = desktop_config(root,python)
     result["var/config/control-console.mcp.json"] = _write_if_missing(
         root / "var/config/control-console.mcp.json", mcp)
     # Initialize only a new, user-selected local DB. Existing DB bytes remain untouched.
@@ -53,15 +74,22 @@ def initialize(root: Path, python: Path) -> dict[str, str]:
     else:
         sys.path.insert(0, str(root / "tools/workflow-runtime"))
         from workflow_runtime import Workflow
-        Workflow(database)
-        result["var/workflow.sqlite3"] = "created"
+        with tempfile.TemporaryDirectory(dir=database.parent, prefix=".nai-init-") as folder:
+            staged = Path(folder) / database.name
+            Workflow(staged)
+            for suffix in ("-wal", "-shm", "-journal"):
+                if Path(str(staged) + suffix).exists():
+                    raise RuntimeError("新数据库尚未完成写入")
+                if not database.exists() and Path(str(database) + suffix).exists():
+                    raise RuntimeError("发现原数据库的日志文件，请先检查并恢复原数据库")
+            result["var/workflow.sqlite3"] = _publish(staged, database)
     return result
 
 
 def check(root: Path) -> dict[str, object]:
     required = ["var/config/board-bindings.json", "var/config/dispatch-bindings.json",
                 "var/config/workflow-service.json", "var/config/controller-hook-policy.json",
-                "var/config/control-console.mcp.json", "var/workflow.sqlite3"]
+                "var/config/control-console.mcp.json", "var/board/roles.json", "var/workflow.sqlite3"]
     missing = [name for name in required if not (root / name).is_file()]
     valid: dict[str, bool] = {}
     for name in required[:-1]:

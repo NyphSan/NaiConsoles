@@ -48,6 +48,75 @@ class PortableContractTests(unittest.TestCase):
             "--root", str(self.root), "--check"], check=True, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(json.loads(checked.stdout)["execution_authorization"], "not_created_by_initializer")
 
+    def test_initializer_interruption(self):
+        script = """import os, sys
+from pathlib import Path
+sys.path[:0] = ['scripts','tools/workflow-runtime']
+import configure_local as c
+from workflow_runtime import Workflow
+if sys.argv[1]=='json':
+    def partial(value, stream, **kwargs):
+        stream.write('{')
+        stream.flush()
+        os._exit(72)
+    c.json.dump = partial
+else:
+    connect=Workflow._connect
+    def interrupted(self):
+        db=connect(self)
+        db.set_trace_callback(lambda sql: os._exit(72) if 'CREATE TABLE IF NOT EXISTS recovery_events' in sql else None)
+        return db
+    Workflow._connect=interrupted
+c.initialize(Path.cwd(),Path(sys.executable))
+"""
+        roles = self.root / "var/board/roles.json"
+        database = self.root / "var/workflow.sqlite3"
+        config = self.root / "var/config/board-bindings.json"
+        before = config.read_bytes()
+        for stage, path in (("json", roles), ("db", database)):
+            path.unlink()
+            result = subprocess.run([sys.executable,"-B","-c",script,stage],cwd=self.root,timeout=20)
+            self.assertEqual(result.returncode,72)
+            self.assertFalse(path.exists())
+            subprocess.run([sys.executable,"-B","scripts/configure_local.py","--root","."],
+                           cwd=self.root,check=True,capture_output=True,timeout=20)
+            self.assertEqual(config.read_bytes(),before)
+            self.assertEqual(json.loads(roles.read_bytes()),[])
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+            self.assertEqual(db.execute("SELECT count(*) FROM recovery_events").fetchone(),(0,))
+
+    def test_initializer_orphan_log_and_competing_writer(self):
+        database = self.root / "var/workflow.sqlite3"
+        database.unlink()
+        log = database.with_name("workflow.sqlite3-wal")
+        log.write_bytes(b"preserve")
+        result = subprocess.run([sys.executable,"-B","scripts/configure_local.py","--root","."],
+                                cwd=self.root,capture_output=True,timeout=20)
+        self.assertNotEqual(result.returncode,0)
+        self.assertFalse(database.exists())
+        self.assertEqual(log.read_bytes(),b"preserve")
+        log.unlink()
+        roles = self.root / "var/board/roles.json"
+        roles.unlink()
+        script = """import sys,subprocess
+from pathlib import Path
+sys.path.insert(0,'scripts')
+import configure_local as c
+publish=c._publish
+def competing(staged,path):
+    if path.name=='roles.json':
+        subprocess.run([sys.executable,'-B','-c', '''from pathlib import Path
+Path('var/board/roles.json').write_bytes(b'[{"role":"custom"}]')'''],check=True)
+    return publish(staged,path)
+c._publish=competing
+assert c.initialize(Path.cwd(),Path(sys.executable))['var/board/roles.json']=='preserved'
+"""
+        subprocess.run([sys.executable,"-B","-c",script],cwd=self.root,check=True,timeout=20)
+        self.assertEqual(json.loads(roles.read_bytes()),[{"role":"custom"}])
+
     def test_local_workflow_and_disabled_dispatch(self):
         sys.path.insert(0, str(self.root / "tools/workflow-runtime"))
         sys.path.insert(0, str(self.root / "plugins/control-console"))
@@ -300,11 +369,18 @@ class PortableContractTests(unittest.TestCase):
         sys.path.insert(0, str(self.root / "plugins/control-console"))
         from board_sync import BoardSync
         with patch.dict(os.environ, {"NAICONSOLES_BOARD_URL": "http://127.0.0.1:4837/api/progress"}), \
-                patch("board_sync.socket.create_connection") as connect:
+                patch("board_sync.http.client.HTTPConnection") as connect:
+            response=connect.return_value.getresponse.return_value
+            response.status=200
+            response.getheader.return_value="report-submission"
             self.assertTrue(BoardSync._can_publish())
-            connect.assert_called_once_with(("127.0.0.1", 4837), timeout=1)
+            connect.assert_called_once_with("127.0.0.1",4837,timeout=1)
+            connect.return_value.request.assert_called_once_with("HEAD","/api/progress")
+            for capability in (None,"read-only"):
+                response.getheader.return_value=capability
+                self.assertFalse(BoardSync._can_publish())
         with patch.dict(os.environ, {"NAICONSOLES_BOARD_URL": "http://example.invalid:4837/api/progress"}), \
-                patch("board_sync.socket.create_connection") as connect:
+                patch("board_sync.http.client.HTTPConnection") as connect:
             self.assertFalse(BoardSync._can_publish())
             connect.assert_not_called()
 

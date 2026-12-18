@@ -627,6 +627,69 @@ def _tool_error(message: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": payload}], "isError": True}
 
 
+class DesktopQueries:
+    """No workflow writer, dispatcher, execution controller or board publisher is constructed."""
+    filters = {"q","status","worker","project","limit","offset"}
+    tools = [
+        {"name":"workflow_status","description":"读取指定任务的状态、范围和历史。仅限本机查询。",
+         "annotations":{"readOnlyHint":True},
+         "inputSchema":{"type":"object","additionalProperties":False,"required":["task_id"],
+                        "properties":{"task_id":{"type":"string","minLength":1,"maxLength":160},
+                                      "before":{"type":"integer","minimum":0,"maximum":2**53-1}}}},
+        {"name":"workflow_list","description":"按项目、状态、负责人或关键词分页查询本机任务。",
+         "annotations":{"readOnlyHint":True},
+         "inputSchema":{"type":"object","additionalProperties":False,"properties":{
+             **{key:{"type":"string","maxLength":160} for key in ("q","status","worker","project")},
+             "limit":{"type":"integer","minimum":1,"maximum":100},
+             "offset":{"type":"integer","minimum":0,"maximum":10000000}}}},
+    ]
+
+    def __init__(self, root, state):
+        self.root=Path(__file__).resolve().parents[2]
+        self.state=self.root/"var/workflow.sqlite3"
+        if root!=self.root or state!=self.state:
+            raise SafeInputError("desktop_configuration_mismatch")
+        self.check_state()
+        sys.path.insert(0,str(self.root/"web-board"))
+        import console_host
+        if console_host.HOME!=self.root:
+            raise SafeInputError("desktop_configuration_mismatch")
+        self.snapshot=console_host.public_snapshot
+
+    def check_state(self):
+        if self.state.resolve()!=self.state or not self.state.is_file() or self.state.stat().st_nlink!=1:
+            raise SafeInputError("desktop_database_unavailable")
+
+    def call(self,params):
+        name=params.get("name")
+        args=params.get("arguments",{})
+        if name not in ("workflow_status","workflow_list"):
+            return _tool_error("desktop_read_only")
+        allowed=self.filters if name=="workflow_list" else {"task_id","before"}
+        if not isinstance(args,dict) or set(args)-allowed:
+            return _tool_error("arguments_invalid_shape")
+        for key,value in args.items():
+            if key in ("limit","offset","before"):
+                if type(value)!=int or not 0<=value<=2**53-1:
+                    return _tool_error("arguments_invalid_shape")
+            elif not isinstance(value,str) or len(value)>160:
+                return _tool_error("arguments_invalid_shape")
+        if name=="workflow_status" and not args.get("task_id","").strip():
+            return _tool_error("arguments_invalid_shape")
+        try:
+            self.check_state()
+            data=self.snapshot(**args)
+            if name=="workflow_status":
+                data=data["detail"]
+                if data is None:
+                    return _tool_error("task_not_found")
+            else:
+                data={k:data[k] for k in ("tasks","total","matched","offset","limit","has_more","project_issue")}
+            return {"content":[{"type":"text","text":json.dumps(data,ensure_ascii=False)}],"structuredContent":data}
+        except Exception:
+            return _tool_error("desktop_query_unavailable")
+
+
 def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
     invalid_request = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     if not isinstance(request, dict):
@@ -662,8 +725,13 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "codexteam-control-console", "version": "0.4.0"},
             "instructions": "本机stdio适配器；actor为调用者断言而非认证；工作状态复用原SQLite。执行控制只启动当前显式授权指针绑定的独占消费者，idle不调用模型；无任意shell或业务恢复。"}}
+        if isinstance(console,DesktopQueries):
+            response["result"]["instructions"]="桌面只读查询。任务变更和报告导入请使用本机管理窗口。"
+            response["result"]["serverInfo"]={"name":"nai-desktop-queries","version":"0.4.56"}
     elif method == "tools/list":
-        response = {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOL_DEFS}}
+        response = {"jsonrpc": "2.0", "id": request_id, "result": {"tools": console.tools if isinstance(console,DesktopQueries) else TOOL_DEFS}}
+    elif method == "tools/call" and isinstance(console,DesktopQueries):
+        response={"jsonrpc":"2.0","id":request_id,"result":console.call(params)}
     elif method == "tools/call":
         name = params.get("name")
         entry = HANDLERS.get(name) if isinstance(name, str) else None
@@ -675,6 +743,9 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
             try:
                 if not isinstance(arguments, dict) or set(arguments) - allowed or required - set(arguments):
                     raise SafeInputError("arguments_invalid_shape")
+                # A caller-supplied string cannot establish a Windows desktop identity.
+                if str(arguments.get("actor","")).strip().lower().startswith("win:"):
+                    raise SafeInputError("desktop_identity_requires_local_confirmation")
                 value = handler(console, arguments)
                 if name in {"workflow_submit", "workflow_submit_package", "workflow_claim", "workflow_start",
                             "workflow_report", "workflow_accept", "workflow_reject_result", "workflow_recover", "workflow_progress",
@@ -709,6 +780,7 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--desktop-read-only",action="store_true")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--state", required=True, help="explicit local SQLite state file")
     parser.add_argument("--board-bindings", default="var/config/board-bindings.json")
@@ -723,9 +795,13 @@ def main(argv: list[str] | None = None) -> int:
         state_path = Path(args.state).expanduser()
         if not state_path.is_absolute():
             state_path = project_root / state_path
-        console = ControlConsole(project_root, state_path, Path(args.board_bindings),
-            Path(args.board_roles), Path(args.board_cli), Path(args.dispatch_bindings),
-            args.thread_db, args.codex)
+        installed=(Path(__file__).resolve().parents[2]/"nai-release.json").exists()
+        if args.desktop_read_only or installed:
+            console=DesktopQueries(project_root,state_path)
+        else:
+            console = ControlConsole(project_root, state_path, Path(args.board_bindings),
+                Path(args.board_roles), Path(args.board_cli), Path(args.dispatch_bindings),
+                args.thread_db, args.codex)
     except (OSError, SafeInputError, RuntimeError):
         print(json.dumps({"error": "startup_configuration_invalid"}), file=sys.stderr, flush=True)
         return 2

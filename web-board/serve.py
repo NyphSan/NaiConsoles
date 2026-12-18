@@ -102,6 +102,12 @@ class Handler(SimpleHTTPRequestHandler):
   try:target=_resolve_static_target(decoded_path)
   except PermissionError as exc:self.send_error(403,str(exc));return
   super().do_GET()
+ def do_HEAD(self):
+  if self._local_request_error():return self.send_error(403)
+  if self.path!="/api/progress":return self.send_error(404)
+  self.send_response(200)
+  self.send_header("X-Nai-Access","report-submission")
+  self.end_headers()
  def do_POST(self):
   path=urlsplit(self.path).path
   if path not in {'/api/progress','/api/import-inbox'}:self.send_error(404);return
