@@ -15,7 +15,7 @@ import sys
 import time
 import uuid
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 
 class WorkflowError(Exception):
@@ -1364,6 +1364,30 @@ class Workflow:
                 "state": row["state"], "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
                 "receipt": json.loads(row["receipt"]) if row["receipt"] else None}
+
+    def recent_board_handoffs(self, *, recipient: str, state: str, limit: int,
+                              matches: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
+        """Apply the adapter's scope predicate before counting rows. No queue mutation."""
+        if not isinstance(recipient, str) or not recipient.strip() or state not in ("all", "pending"):
+            raise ContractError("invalid board handoff query")
+        if type(limit) is not int or not 1 <= limit <= 500 or not callable(matches):
+            raise ContractError("invalid board handoff filter")
+        # Do not change FIFO order for dispatchers. A recipient can host several
+        # roles, and a role can have several historical sets of allowed tasks.
+        sql = """SELECT * FROM workflow_handoffs
+                 WHERE kind='board_sync' AND recipient=?"""
+        if state == "pending":
+            sql += " AND state='pending'"
+        sql += " ORDER BY updated_at DESC, created_at DESC, rowid DESC"
+        result = []
+        with closing(self._connect()) as db:
+            for raw in db.execute(sql, (recipient,)):
+                row = self._handoff_dict(raw)
+                if matches(row):
+                    result.append(row)
+                    if len(result) == limit:
+                        break
+        return result
 
     def list_handoffs(self, state: str = "pending", recipient: str | None = None,
                       kind: str | None = None, limit: int = 100,

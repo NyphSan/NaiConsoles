@@ -322,6 +322,53 @@ class BoardSync:
             results.append(self._publish_handoff(workflow, prepared.get("handoff", prepared)))
         return results
 
+    @staticmethod
+    def _recent_for_scope(workflow: Any, role: str, thread: str, ids: list[str],
+                          limit: int, *, pending_only: bool = False) -> list[dict[str, Any]]:
+        allowed = set(ids)
+        state = "pending" if pending_only else "all"
+
+        def matches(row):
+            payload = row.get("payload")
+            if not isinstance(payload, dict) or payload.get("role") != role or payload.get("thread_id") != thread:
+                return False
+            if pending_only and row.get("state") != "pending":
+                return False
+            refs = payload.get("task_refs")
+            if not isinstance(refs, list) or not refs:
+                return False
+            values = [r.get("task_id") for r in refs if isinstance(r, dict)]
+            if len(values) != len(refs) or any(not isinstance(i, str) or not i for i in values):
+                return False
+            selected = set(values)
+            if len(values) != len(selected) or selected != allowed:
+                return False
+            # Older reports may omit task_ids. They are read-only evidence,
+            # never eligible for a scoped send without all three projections.
+            for key, field in (("task_ids", None), ("tasks", "id")):
+                if key not in payload and not pending_only:
+                    continue
+                items = payload.get(key)
+                if not isinstance(items, list) or len(items) != len(selected):
+                    return False
+                labels = items if field is None else [r.get(field) for r in items if isinstance(r, dict)]
+                if any(not isinstance(i, str) for i in labels) or set(labels) != selected:
+                    return False
+            return True
+
+        recent = getattr(workflow, "recent_board_handoffs", None)
+        if recent is not None:
+            return recent(recipient=thread, state=state, limit=limit, matches=matches)
+        # Compatibility with small legacy adapters that do not expose a cursor.
+        rows = workflow.list_handoffs(state=state, recipient=thread, kind="board_sync",
+                                      task_ids=ids, limit=500)
+        if pending_only and len(rows) >= 500:
+            raise BoardSyncError("board_runtime_upgrade_required")
+        rows = [r for r in rows if matches(r)]
+        rows.sort(key=lambda r: (float(r.get("updated_at") or 0),
+                                 float(r.get("created_at") or 0)), reverse=True)
+        return rows[:limit]
+
     def status(self, workflow: Any, limit: int = 100) -> dict[str, Any]:
         bindings_config = self.configured_bindings()
         if not bindings_config:
@@ -333,17 +380,26 @@ class BoardSync:
                       for row in bindings_config}
         acceptors = {(row["role"], row["thread_id"]): {
             task["task_id"]: task["acceptor"] for task in row["tasks"]} for row in bindings_config}
-        bindings = [row for row in workflow.list_board_bindings()
-                    if (row.get("role"), row.get("thread_id")) in configured
-                    and set(row.get("task_ids", [])).issubset(configured[(row.get("role"), row.get("thread_id"))])]
-        _, pending = self._matching_bindings(workflow)
+        ready, pending = self._matching_bindings(workflow)
+        # Keep durable bindings separate from diagnostic reads. A status query
+        # must neither bind a task nor describe a missing registration as live.
+        stored = {(row["role"], row["thread_id"]): row for row in workflow.list_board_bindings()
+                  if (row.get("role"), row.get("thread_id")) in configured}
+        bindings = []
         handoffs = []
-        for binding in bindings:
-            candidates = workflow.list_handoffs(state="all", recipient=binding["thread_id"],
-                kind="board_sync", task_ids=binding["task_ids"], limit=500)
-            candidates.sort(key=lambda row: (float(row.get("updated_at") or 0),
-                                             float(row.get("created_at") or 0)), reverse=True)
-            allowed_ids = configured[(binding["role"], binding["thread_id"])]
+        for current in ready:
+            key = (current["role"], current["thread_id"])
+            ids = [task["task_id"] for task in current["tasks"]]
+            binding = stored.get(key)
+            if binding is None or set(binding.get("task_ids", [])) != set(ids):
+                reason = "runtime_binding_missing" if binding is None else "runtime_binding_mismatch"
+                pending.append({"role": key[0], "thread_id": key[1], "state": "pending_binding",
+                                "reason": reason, "task_ids": ids,
+                                "next_action": "核对本机绑定和原验收人，按当前任务范围同步。状态查询不会自动绑定或派送。"})
+            else:
+                bindings.append(binding)
+            candidates = self._recent_for_scope(workflow, key[0], key[1], ids, limit)
+            allowed_ids = set(ids)
             binding_handoffs = []
             for row in candidates:
                 payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
@@ -365,7 +421,7 @@ class BoardSync:
                     **{key: row.get(key) for key in ("handoff_id", "event_id", "task_id", "generation",
                                                        "scope_version", "recipient", "created_at", "updated_at")},
                     "task_ids": safe_ids,
-                    "acceptors": sorted({acceptors[(binding["role"], binding["thread_id"])][item]
+                    "acceptors": sorted({acceptors[key][item]
                                          for item in safe_ids}),
                     "state": state,
                     "receipt": self._safe_receipt(row.get("receipt")),
@@ -383,7 +439,7 @@ class BoardSync:
                     float(item.get("updated_at") or item.get("created_at") or 0) else item["state"])
                 item["next_action"] = self._handoff_next_action(
                     item["state"], item["receipt"], item["classification"])
-            handoffs.extend(binding_handoffs[:limit])
+            handoffs.extend(binding_handoffs)
         counts = {state: 0 for state in ("pending", "sending", "submitted", "failed", "historical_failure",
                                          "unknown", "superseded")}
         for item in handoffs:
@@ -396,7 +452,9 @@ class BoardSync:
                 "configured_pending": pending,
                 "handoff_summary": {"sampled": len(handoffs), "per_binding_limit": limit,
                                     "state_counts_in_sample": counts, "counts_are_totals": False,
-                                    "coverage_note": "runtime按原序返回最多500条，在窗口内取最近limit条；更早记录覆盖未知，计数非总量。"},
+                                    "coverage_note": ("按同岗位、同接收方及相同完整任务集合取最新limit条；更早记录覆盖未知，计数非总量。"
+                                        if hasattr(workflow, "recent_board_handoffs") else
+                                        "旧版运行时仅取首批候选，后续覆盖未知，计数非总量。")},
                 "handoffs": handoffs}
 
     @staticmethod
@@ -463,42 +521,12 @@ class BoardSync:
                             if {task["task_id"] for task in row["tasks"]} == selected), None)
             if binding is None:
                 raise BoardSyncError("task_ids_binding_not_current")
-            # Runtime LIMIT precedes its Python task_refs filter. Query by the
-            # configured recipient and IDs, then exact-match the complete payload
-            # and choose the newest match; do not LIMIT to one before matching.
-            candidates = workflow.list_handoffs(state="pending", recipient=binding["thread_id"],
-                kind="board_sync", task_ids=task_ids, limit=500)
-            matches = [row for row in candidates
-                       if self._handoff_matches_task_ids(row, selected, binding)]
-            matches.sort(key=lambda row: (float(row.get("updated_at") or 0),
-                                          float(row.get("created_at") or 0)), reverse=True)
-            handoffs = matches[:1]
+            handoffs = self._recent_for_scope(workflow, binding["role"], binding["thread_id"],
+                                              task_ids, 1, pending_only=True)
         sent = [self._publish_handoff(workflow, row) for row in handoffs]
         # Unknown/sending/submitted/failed are deliberately excluded. Failed records
         # require a fresh report id; a later real state change creates one.
         return {"considered": len(handoffs), "results": sent}
-
-    @staticmethod
-    def _handoff_matches_task_ids(handoff: dict[str, Any], selected: set[str],
-                                  binding: dict[str, Any]) -> bool:
-        payload = handoff.get("payload")
-        if not isinstance(payload, dict):
-            return False
-        expected = {task["task_id"] for task in binding["tasks"]}
-        if expected != selected or payload.get("role") != binding["role"] \
-                or payload.get("thread_id") != binding["thread_id"]:
-            return False
-        payload_ids = payload.get("task_ids")
-        refs = payload.get("task_refs")
-        tasks = payload.get("tasks")
-        return (isinstance(payload_ids, list)
-                and all(isinstance(item, str) and item for item in payload_ids)
-                and len(payload_ids) == len(set(payload_ids))
-                and set(payload_ids) == selected and isinstance(refs, list)
-                and {row.get("task_id") for row in refs if isinstance(row, dict)} == selected
-                and len(refs) == len(selected) and isinstance(tasks, list)
-                and {row.get("id") for row in tasks if isinstance(row, dict)} == selected
-                and len(tasks) == len(selected))
 
     def _publish_handoff(self, workflow: Any, handoff: dict[str, Any]) -> dict[str, Any]:
         handoff_id = handoff.get("handoff_id")
