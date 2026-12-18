@@ -2,9 +2,28 @@
 
 NaiConsoles 把授权执行包、明确负责人、实际进展、结果验收和组织任务看板接到同一个本地工作流。仓库包含实际主控插件、SQLite 状态机、受控执行与同步依赖，以及原组织看板的便携源码。
 
-**这是需要本机配置的源码包，不是已经运行的后台服务。** 仓库只有明确合成示例，没有真实角色/聊天绑定、任务、运行状态、凭据、业务工程、作品或原工作区历史。`actor` 只是本地责任声明，不是认证。
+## Windows 桌面预览版 0.4.56
 
-## 快速开始
+**从源码开始**。Windows 上准备 Python 3.11 或更高版本，需包含 Tk。首次体验建议在新的本地目录解压源码，运行下面两条命令完成初始化和检查。已有工作库请先阅读[备份和迁移说明](docs/desktop.md)，避免覆盖原配置。
+
+~~~powershell
+python -X utf8 -B scripts/configure_local.py --root .
+python -X utf8 -B scripts/configure_local.py --root . --check
+~~~
+
+| 想做的事 | 从仓库根目录打开 |
+| --- | --- |
+| 管理项目、新建任务、验收、备份 | [NaiConsoles.cmd](NaiConsoles.cmd) |
+| 单独打开新建或验收窗口 | [NewTask.cmd](NewTask.cmd) 或 [ReviewTask.cmd](ReviewTask.cmd) |
+| 查看任务、项目和岗位报告 | [OpenBoard.cmd](OpenBoard.cmd)，服务窗口需保持打开 |
+
+桌面看板使用本机动态端口。重复打开同一目录的看板会复用原实例。网页和侧栏只读，任务操作在本机管理窗口完成。任务数和岗位报告数分别统计。内置运行环境版用户请按[桌面手册](docs/desktop.md)使用随包的 Install.cmd，源码树不含预装的 Python。
+
+桌面安装版的 MCP 只开放 `workflow_list` 与 `workflow_status`。下文的完整插件、演示数据及固定端口用于开发和独立部署。旧登录任务若指向安装目录内的 `board_runner.py`，升级前请先核对路径。桌面安装版会移出该旧脚本，并且不会自动改写系统计划任务。
+
+## 开发与独立协作看板
+
+仓库只附合成示例。`actor` 用于声明本地责任，身份认证由使用环境负责。
 
 下载源码后，在**仓库根目录**执行。运行时只需 Python 标准库；本次验证环境为 Windows / Python 3.14。Node.js 用于可选的 JavaScript 检查，不需要 npm 安装或前端构建。
 
@@ -27,9 +46,9 @@ $env:NAICONSOLES_BOARD_URL = "http://127.0.0.1:8769/api/progress"
 
 ## MCP 入口与本机接线
 
-初始化后，将 **`var/config/control-console.mcp.json`** 作为你的本地 MCP 宿主配置入口；先检查其中 Python 可执行程序与安装根路径。需要指定 Python 时使用 `--python <本机可执行程序路径>`。配置文件只留本机，不提交到 Git。
+首次初始化生成只读桌面查询配置。已有配置会保留，请核对实际参数。将 **`var/config/control-console.mcp.json`** 作为你的本地 MCP 宿主配置入口；先检查其中 Python 可执行程序与安装根路径。需要指定 Python 时使用 `--python <本机可执行程序路径>`。配置文件只留本机，不提交到 Git。
 
-插件目录不能脱离本仓库的 `tools/` 依赖单独复制后就声称可运行。直接 stdio 启动也可使用：
+开发完整插件时请保留仓库中的工具依赖。以下命令在源码目录直接启动 stdio 服务，权限与上面的只读桌面配置不同。
 
 ```powershell
 python -X utf8 -B plugins/control-console/server.py --project-root . --state var/workflow.sqlite3 --board-bindings var/config/board-bindings.json
