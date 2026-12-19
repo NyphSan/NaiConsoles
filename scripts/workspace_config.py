@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 
-def combine(source, board, ui_root):
+def combine(source, board, ui_root, background_port=None, windows_task=False):
     source = source.resolve(strict=True)
     original = json.loads(source.read_text(encoding="utf-8-sig"))
     if set(original["mcpServers"]) != {"control_console"}:
@@ -35,6 +35,14 @@ def combine(source, board, ui_root):
     side = dict(command=control["command"], cwd=root.as_posix(), args=[
         "-X", "utf8", "-B", script.as_posix(), "--project-root", root.as_posix(),
         "--state", state.as_posix(), "--board", board.as_posix()])
+    if background_port is not None:
+        if type(background_port) is not int or not 1 <= background_port <= 65535:
+            raise ValueError("Invalid background port")
+        side["args"].extend(["--background-port", str(background_port)])
+    if windows_task:
+        if background_port is None:
+            raise ValueError("An on-demand task requires a fixed port")
+        side["args"].append("--windows-task")
     return {"mcpServers": {"control_console": control, "nai_sidebar_preview": side}}
 
 
@@ -44,8 +52,10 @@ if __name__ == "__main__":
     parser.add_argument("--board", required=True, type=Path)
     parser.add_argument("--ui-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--background-port", type=int, help="Enable a host-bound local web view")
+    parser.add_argument("--windows-task", action="store_true", help="Use an existing on-demand task")
     opts = parser.parse_args()
-    cfg = combine(opts.client_config, opts.board, opts.ui_root)
+    cfg = combine(opts.client_config, opts.board, opts.ui_root, opts.background_port, opts.windows_task)
     with opts.output.open("x", encoding="utf8") as out:
         json.dump(cfg, out, indent=2, ensure_ascii=False)
         out.write("\n")

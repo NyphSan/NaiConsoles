@@ -2,11 +2,17 @@
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
+import hashlib
+from http.client import HTTPConnection, HTTPException
 import importlib.util
 import json
+import os
 from pathlib import Path
+import socket
 import sqlite3
+import subprocess
 import sys
+import threading
 from urllib.parse import parse_qs, urlsplit
 
 HOME = Path(__file__).resolve().parents[1]
@@ -104,17 +110,146 @@ def stdio(rpc, html):
             print(json.dumps(response, ensure_ascii=True), flush=True)
 
 
-def browser(rpc, html, browse):
+def identity(workspace):
+    # Never return workspace names, database locations or user paths to a probe.
+    parts = (HOME, workspace.root, workspace.state, workspace.board)
+    key = "\0".join(os.path.normcase(str(p)) for p in parts)
+    return {"product": "NaiConsoles", "version": view.HOST_VERSION,
+            "workspace": hashlib.sha256(key.encode("utf8")).hexdigest()}
+
+
+def listener_status(port, expected):
+    # On Windows even a refused loopback connection can take several seconds.
+    # A free bind finishes immediately. The worker must still bind exclusively.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            pass
+        else:
+            return "free"
+    with closing(HTTPConnection("127.0.0.1", port, timeout=0.6)) as connection:
+        try:
+            connection.request("GET", "/api/identity", headers={"Connection": "close"})
+            response = connection.getresponse()
+            if (response.status == 200 and response.length is not None and response.length <= 1024
+                    and json.loads(response.read(1025)) == expected):
+                return "same"
+        except (OSError, HTTPException, ValueError):
+            pass
+        return "occupied"
+
+
+def host_waiter(pid):
+    """Open an OS handle once. A recycled PID cannot prolong a running server."""
+    if pid <= 0:
+        raise ValueError("Invalid host")
+    if os.name == "nt":
+        import ctypes as ct
+        from ctypes import wintypes as wt
+        api = ct.WinDLL("kernel32", use_last_error=True)
+        api.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        api.OpenProcess.restype = wt.HANDLE
+        api.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+        api.WaitForSingleObject.restype = wt.DWORD
+        api.CloseHandle.argtypes = [wt.HANDLE]
+        handle = api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE only
+        if not handle:
+            raise ct.WinError(ct.get_last_error())
+
+        def wait():
+            try:
+                api.WaitForSingleObject(handle, 0xffffffff)
+            finally:
+                api.CloseHandle(handle)
+        return wait
+    if hasattr(os, "pidfd_open"):
+        import select
+        fd = os.pidfd_open(pid)
+
+        def wait():
+            try:
+                select.select([fd], [], [])
+            finally:
+                os.close(fd)
+        return wait
+    raise OSError("No process lifetime handle on this platform")
+
+
+def listener_args(workspace, port, owner):
+    return ["-X", "utf8", "-B", str(Path(__file__).resolve()),
+            "--project-root", str(workspace.root), "--state", str(workspace.state),
+            "--board", str(workspace.board), "--background-port", str(port),
+            "--serve-only", "--host-pid", owner]
+
+
+def windows_task(workspace, port, action):
+    # A desktop discovery probe can tear down its entire tree before serving
+    # the first request. An opt-in, triggerless user task follows the actual
+    # app-server handle instead. No user-supplied shell code or task names.
+    from workspace_windows import task
+    task(action, identity(workspace)["workspace"], port, workspace.root,
+         listener_args(workspace, port, "$(Arg0)"), os.getppid())
+
+
+def start_for_host(workspace, port, use_task=False):
+    # Multiple short-lived stdio sessions can share the same desktop host.
+    # The exclusive bind, not this preflight, decides simultaneous launches.
+    status = listener_status(port, identity(workspace))
+    if status == "same":
+        return
+    if status == "occupied":
+        raise OSError("Port in use")
+    if use_task:
+        windows_task(workspace, port, "run")
+        return
+    args = [sys.executable, *listener_args(workspace, port, str(os.getppid()))]
+    # No inherited protocol streams, terminal or browser launch.
+    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, close_fds=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    threading.Thread(target=proc.wait, daemon=True).start()
+
+
+def browser(rpc, html, browse, port=0, host_pid=None):
+    expected = identity(rpc.desktop)
+    if port and host_pid is None:
+        status = listener_status(port, expected)
+        if status == "same":
+            url = f"http://127.0.0.1:{port}/"
+            print(url, flush=True)
+            if browse:
+                import webbrowser
+                webbrowser.open(url)
+            return
+        if status == "occupied":
+            raise SystemExit("指定端口正被其他服务使用，未打开网页。")
+
+    class Local(view.LocalServer):
+        def server_bind(self):
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
     class Board(view.Console):
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
         def do_GET(self):
-            if self._local_request_error() or self.headers.get("Sec-Fetch-Site") == "cross-site":
+            local = "127.0.0.1:" + str(self.server.server_port)
+            if (self.headers.get_all("Host") != [local] or self._local_request_error()
+                    or (self.path != "/" and self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"))):
                 return self.send_error(403)
+            if self.path == "/api/identity":
+                return self._json(200, expected)
             if self.path == "/":
                 body = html.encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 return self.wfile.write(body)
             try:
@@ -131,9 +266,19 @@ def browser(rpc, html, browse):
             except ValueError:
                 return self.send_error(400)
 
-    with view.LocalServer(("127.0.0.1", 0), Board) as listener:
+    with Local(("127.0.0.1", port), Board) as listener:
+        if host_pid is not None:
+            wait = host_waiter(host_pid)
+
+            def close_with_host():
+                try:
+                    wait()
+                finally:
+                    listener.shutdown()
+            threading.Thread(target=close_with_host, daemon=True).start()
         url = f"http://127.0.0.1:{listener.server_port}/"
-        print(url, flush=True)
+        if sys.stdout is not None:
+            print(url, flush=True)
         if browse:
             import webbrowser
             webbrowser.open(url)
@@ -150,12 +295,32 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--browser", action="store_true")
     mode.add_argument("--serve-only", action="store_true")
+    mode.add_argument("--register-listener", action="store_true")
+    mode.add_argument("--unregister-listener", action="store_true")
+    parser.add_argument("--windows-task", action="store_true",
+                        help="Start the previously registered, on-demand user listener")
+    parser.add_argument("--background-port", type=int,
+                        help="Share this loopback port for the lifetime of the MCP host")
+    parser.add_argument("--host-pid", type=int, help=argparse.SUPPRESS)
     opts = parser.parse_args()
+    if opts.background_port is not None and not 1 <= opts.background_port <= 65535:
+        parser.error("Invalid background port")
+    if (opts.register_listener or opts.unregister_listener or opts.windows_task) and not opts.background_port:
+        parser.error("A background port is required")
+    if opts.host_pid is not None and not (opts.serve_only and opts.background_port):
+        parser.error("Invalid listener mode")
     try:
         rpc = protocol(Workspace(opts.project_root, opts.state, opts.board))
     except (ValueError, OSError):
         parser.error("Invalid workspace paths")
-    if opts.browser or opts.serve_only:
-        browser(rpc, page(), opts.browser)
+    if opts.register_listener or opts.unregister_listener:
+        windows_task(rpc.desktop, opts.background_port, "register" if opts.register_listener else "remove")
+    elif opts.browser or opts.serve_only:
+        browser(rpc, page(), opts.browser, opts.background_port or 0, opts.host_pid)
     else:
+        if opts.background_port:
+            try:
+                start_for_host(rpc.desktop, opts.background_port, opts.windows_task)
+            except (ImportError, OSError, ValueError, subprocess.SubprocessError):
+                print("主控台后台未启动，请检查固定端口和按需任务。侧栏仍可单独读取。", file=sys.stderr)
         stdio(rpc, page())

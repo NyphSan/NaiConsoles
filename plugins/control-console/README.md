@@ -14,6 +14,27 @@ python -B scripts/workspace_config.py --client-config "$plugin/.mcp.json" --boar
 
 工作区侧栏通过只读连接查询原任务库，按岗位及线程匹配岗位报告。未提供项目映射时显示「未关联」。网页仅显示摘要与历史，操作回到原任务。可在源码根的 var/config/art-review.json 写入 `{"enabled":true}` 以启用本机审核集合。未启用时不会访问审核台。独立打开相同页面时，使用生成的 nai_sidebar_preview 命令并在参数末尾追加 --browser。
 
+### 随桌面宿主加载固定本机地址
+
+Windows 上可以让现有主控插件同时提供一个只读本机地址，例如 `http://127.0.0.1:12816/`。首次配置时，给上面的生成命令加上 `--background-port 12816 --windows-task`。已有配置时先生成到未占用的路径，对照两个服务的工作目录和原库绑定后再切换。省略两项参数时沿用单独的侧栏，不自动启动网页。
+
+在安装插件前，使用生成的配置为当前 Windows 用户登记一次按需任务。下面的 `$configFile` 指向已核对的宿主配置。需要同一 Python 环境下的 pythonw.exe。
+
+```powershell
+$view = (Get-Content -LiteralPath $configFile -Raw -Encoding utf8 | ConvertFrom-Json).mcpServers.nai_sidebar_preview
+$viewArgs = @($view.args)
+Push-Location -LiteralPath $view.cwd
+try {
+    & $view.command @viewArgs --register-listener
+} finally {
+    Pop-Location
+}
+```
+
+登记不会打开网页。桌面宿主加载插件时请求运行任务，后台进程跟随首次启动它的宿主，关闭某个对话不会结束网页。它用当前用户的普通权限运行，没有开机、登录或定时触发器。仅监听 127.0.0.1，适用于受信任的个人电脑。本机进程可以访问只读任务摘要。已有其他服务占用端口时，不改端口、不接管对方，侧栏继续通过原协议读取。
+
+验收时在相同宿主中打开侧栏、访问固定网址，核对任务、岗位与审核集合。只退出一个对话后网页应仍可用。宿主完全退出时监听释放，下次加载插件重新启动。若同时打开多个独立宿主，首个宿主退出后，其余宿主可能需要重新加载插件。停用时在原路径执行同样的命令，将 --register-listener 换成 --unregister-listener，再撤下两项启动参数并更新同名插件。请在移动安装目录或换端口之前完成这一步。
+
 ## 新工作区初始化
 
 本目录包含本机 MCP 适配器，以及 SQLite 工作包状态机的受控接线。启动时必须明确指定项目根目录和状态文件。`actor` 是调用者声明，不构成身份认证，因此服务只适合受信任的本机环境。

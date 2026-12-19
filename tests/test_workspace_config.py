@@ -28,6 +28,17 @@ class HostTests(unittest.TestCase):
             self.assertEqual(merged["control_console"]["args"][1], "plugin/server.py")
             self.assertIn("--desktop-read-only", merged["control_console"]["args"])
             self.assertIn(state.as_posix(), merged["nai_sidebar_preview"]["args"])
+            self.assertNotIn("--background-port", merged["nai_sidebar_preview"]["args"])
+            enabled = combine(source, root, ui, 18080)["mcpServers"]
+            self.assertEqual(enabled["control_console"], merged["control_console"])
+            self.assertEqual(enabled["nai_sidebar_preview"]["args"][-2:], ["--background-port", "18080"])
+            with self.assertRaises(ValueError):
+                combine(source, root, ui, windows_task=True)
+            self.assertEqual(combine(source, root, ui, 18080, True)["mcpServers"][
+                "nai_sidebar_preview"]["args"][-1], "--windows-task")
+            for port in (True, 0, -1, 65536):
+                with self.assertRaises(ValueError):
+                    combine(source, root, ui, port)
             self.assertEqual(source.read_bytes(), raw)
             with self.assertRaises(ValueError):
                 combine(source, base, ui)
