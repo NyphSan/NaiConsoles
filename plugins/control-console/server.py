@@ -729,7 +729,7 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
         response = {"jsonrpc": "2.0", "id": request_id, "result": {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "codexteam-control-console", "version": "0.4.0"},
+            "serverInfo": {"name": "codexteam-control-console", "version": "1.0.0"},
             "instructions": "本机stdio适配器；actor为调用者断言而非认证；工作状态复用原SQLite。执行控制只启动当前显式授权指针绑定的独占消费者，idle不调用模型；无任意shell或业务恢复。"}}
         if isinstance(console,DesktopQueries):
             response["result"]["instructions"]="桌面只读查询。任务变更和报告导入请使用本机管理窗口。"

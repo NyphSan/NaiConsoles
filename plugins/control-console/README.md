@@ -1,4 +1,20 @@
-# Control Console 主控协作台
+# 奈主控台 1.0.0
+
+## 已有工作区的单插件接入
+
+若已在使用协作插件，沿用它的市场名和插件名，在原插件的宿主配置中同时声明协作服务和全局入口。客户端的原始 .mcp.json 继续用于回执绑定。宿主另用生成的 host.mcp.json，避免把脚本路径里的占位符原样交给 Python。
+
+在源码根执行下列 PowerShell 命令。将变量指向原插件目录、原工作区内含 roles.json 与 progress/current.json 的看板目录。原服务的工作目录应是项目根，--state 应指向已有的 SQLite 文件。命令会拒绝覆盖目标文件。
+
+```powershell
+python -B scripts/workspace_config.py --client-config "$plugin/.mcp.json" --board "$board" --output "$plugin/host.mcp.json"
+```
+
+核对两个服务使用同一工作库，保留原协作服务的读写标志和白名单。在原插件的 .codex-plugin/plugin.json 中设置 `"mcpServers": "./host.mcp.json"`，版本为 1.0.0。先在临时配置中核对工具与入口，再更新原同名插件。已注册独立侧栏时先用对应安装的 Disconnect.cmd 断开，避免两个全局入口。不要把生成的私有配置、任务或本机路径提交到仓库。
+
+工作区侧栏通过只读连接查询原任务库，按岗位及线程匹配岗位报告。未提供项目映射时显示「未关联」。网页仅显示摘要与历史，操作回到原任务。可在源码根的 var/config/art-review.json 写入 `{"enabled":true}` 以启用本机审核集合。未启用时不会访问审核台。独立打开相同页面时，使用生成的 nai_sidebar_preview 命令并在参数末尾追加 --browser。
+
+## 新工作区初始化
 
 本目录包含本机 MCP 适配器，以及 SQLite 工作包状态机的受控接线。启动时必须明确指定项目根目录和状态文件。`actor` 是调用者声明，不构成身份认证，因此服务只适合受信任的本机环境。
 

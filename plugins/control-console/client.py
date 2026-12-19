@@ -33,7 +33,7 @@ class MCPClient:
         self.reader = threading.Thread(target=reader, daemon=True)
         self.reader.start()
         self.request('initialize', {'protocolVersion':'2024-11-05', 'capabilities':{},
-            'clientInfo':{'name':'control-console-local-client','version':'0.4.0'}})
+            'clientInfo':{'name':'control-console-local-client','version':'1.0.0'}})
         self.process.stdin.write(json.dumps({'jsonrpc':'2.0','method':'notifications/initialized'})+'\n')
         self.process.stdin.flush()
 
