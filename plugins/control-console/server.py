@@ -556,7 +556,7 @@ TOOL_DEFS = [
          "required": ["task_id", "actor", "new_scope_version", "package_spec"], "additionalProperties": False}},
     {"name": "workflow_board_status", "description": "只读查看显式看板白名单、未绑定配置及board handoff状态；不返回payload或claim token。",
      "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
-    {"name": "workflow_board_overview", "description": "按指定任务跨岗位只读核对看板与工作流的状态、版本和代次，标记混合验收组。仅核对显式绑定，不返回正文或身份，不绑定、不派发、不签收。",
+    {"name": "workflow_board_overview", "description": "按指定任务跨岗位只读核对状态、版本和代次，标记混合验收组。differences 区分最新报告未覆盖、字段不一致和格式问题。仅核对显式绑定，不返回正文或身份，不绑定、不派发、不签收。",
      "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "required": ["task_ids"], "additionalProperties": False}},
     {"name": "workflow_board_readback", "description": "只读GET固定本机共享看板API；仅返回当前配置角色/线程绑定和task子集，不返回其他角色卡，也不改任务状态。",
      "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "additionalProperties": False}},

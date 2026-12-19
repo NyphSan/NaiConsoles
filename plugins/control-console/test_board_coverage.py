@@ -178,6 +178,37 @@ class BoardCoverageTests(unittest.TestCase):
                 del card["tasks"][1][field]
                 self._overview({**expected, "task-b": "unverified"}, [card])
 
+    def test_overview_differences_distinguish_coverage_from_version_drift(self):
+        flag = "stale_in_latest_report"
+        omitted = "not_in_latest_report"
+        cases = [
+            ({flag: True}, "stale", [omitted]),
+            ({flag: True, "package_generation": 2, "scope_version": "v0", "workflow_status": "running"},
+             "stale", [omitted, "workflow_status", "scope_version", "package_generation"]),
+            ({flag: True, "package_generation": True}, "stale", [omitted, "invalid_package_generation"]),
+            ({flag: False, "scope_version": "v0"}, "stale", ["scope_version"]),
+            ({flag: 1, "workflow_status": "running"}, "unverified", ["invalid_coverage", "workflow_status"]),
+            ({flag: None}, "unverified", ["invalid_coverage"]),
+            ({"workflow_status": [], "scope_version": 1, "package_generation": True},
+             "unverified", ["invalid_workflow_status", "invalid_scope_version", "invalid_package_generation"]),
+        ]
+        for changes, state, reasons in cases:
+            with self.subTest(changes=changes):
+                card = self._card("task-a")
+                card["tasks"][0].update(changes)
+                row, = self._overview({"task-a": state}, [card])["items"]
+                self.assertEqual(row.get("differences"), reasons)
+
+    def test_overview_differences_require_a_verified_row(self):
+        card = self._card("task-a", "task-c")
+        card["tasks"][1]["stale_in_latest_report"] = True
+        expected = {"task-a": "matched", "task-b": "missing", "task-c": "unbound"}
+        for row in self._overview(expected, [card])["items"]:
+            self.assertNotIn("differences", row)
+        del card["tasks"][0]["workflow_status"]
+        row, = self._overview({"task-a": "unverified"}, [card])["items"]
+        self.assertEqual(row.get("differences"), ["invalid_workflow_status"])
+
     def test_overview_ambiguous_and_unbound_no_transport_without_valid_scope(self):
         first = self.sync.configured_bindings()[0]
         second = {"role": "other-role", "thread_id": "other-thread", "tasks": first["tasks"][:1]}

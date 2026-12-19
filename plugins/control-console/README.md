@@ -22,6 +22,11 @@
 
 在源代码模式的 MCP 调用 `workflow_board_overview`，例如传入 `{"task_ids":["demo-parent","demo-design","demo-build"]}`。Windows 安装版保持原有两个只读查询。新接口可一次指定 1 至 100 个互异的 ID。它逐组校验已配置的角色、线程、执行者及验收人，按请求顺序用同一次本机 HTTP 快照比对状态、范围版本与任务代次。没有有效范围时不请求看板。只返回所选项的核对状态和必要的工作流字段，不包含正文、人员身份、回执和其他任务。
 
-只有全部 `matched` 才返回 `ok`。出现 `partial` 时，按条目处理。缺少绑定或身份不符为 `unbound`，缺行是 `missing`，重复是 `ambiguous`，版本或状态落后是 `stale`，缺少核对字段的旧报告是 `unverified`，读取失败是 `unavailable`。匹配只说明这些字段一致，任务本身仍可能处于待执行或受阻状态。单岗位正文仍用 `workflow_board_readback`。
+只有全部 `matched` 才返回 `ok`。出现 `partial` 时，按条目处理。缺少绑定或身份不符为 `unbound`，缺行是 `missing`，重复是 `ambiguous`，读取失败是 `unavailable`。匹配只说明这些字段一致，任务本身仍可能处于待执行或受阻状态。单岗位正文仍用 `workflow_board_readback`。
+
+对已核实身份且能唯一定位的记录，`stale` 和 `unverified` 会附带 `differences`。例如同一岗位先汇报甲、乙，再单独更新乙，甲可能显示 `["not_in_latest_report"]`。这说明最新报告未覆盖甲，保留的三个字段仍一致。甲保持 `stale`，可先检查这次汇报的范围，无需据此重派任务。
+
+- `workflow_status`、`scope_version`、`package_generation` 分别表示状态、范围版本、代次与工作流不符，可与未覆盖原因同时出现。输出只给字段名，无法凭差异判断哪一侧更新。
+- `invalid_coverage` 表示已提供的未覆盖标志不是布尔值。旧报告可省略该标志。其他 `invalid_` 前缀标识缺失或格式不可核对的字段。存在这些问题时返回 `unverified`，已明确未覆盖的任务仍保留 `stale` 和全部原因。
 
 若新执行线程原先汇报过其他验收人的任务，变更诊断会提示 reporting_thread_has_other_acceptor。执行者在其他组有不同验收人时提示 `worker_has_other_acceptor`。保留原登记，按独立授权范围处理发布。只读核对允许同一已配置角色下显式列明多个验收人，会标注 `mixed_acceptors`。合并写入仍被拒绝。请勿为了检查而把两套发布范围写进正在使用的自动发布绑定。

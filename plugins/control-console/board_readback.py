@@ -98,25 +98,42 @@ class BoardReadback:
         return ids if len(set(ids)) == len(ids) else None
 
     @staticmethod
-    def _compare(cards: list, key: tuple, current: dict) -> str:
+    def _compare(cards: list, key: tuple, current: dict) -> dict[str, Any]:
         reports = [c for c in cards if isinstance(c, dict)
                    and (c.get("role"), c.get("thread_id")) == key]
         if len(reports) != 1:
-            return "ambiguous" if reports else "missing"
+            return {"state": "ambiguous" if reports else "missing"}
         report = reports[0]
         if not isinstance(report.get("tasks"), list) or not isinstance(report.get("report_id"), str):
-            return "unavailable"
+            return {"state": "unavailable"}
         rows = [t for t in report["tasks"] if isinstance(t, dict) and t.get("id") == current["task_id"]]
         if len(rows) != 1:
-            return "ambiguous" if rows else "missing"
+            return {"state": "ambiguous" if rows else "missing"}
         row = rows[0]
-        if row.get("stale_in_latest_report") is True:
-            return "stale"
-        expected = (current["status"], current["scope_version"], current["package_generation"])
-        shown = (row.get("workflow_status"), row.get("scope_version"), row.get("package_generation"))
-        if not all(type(x) is str and x for x in shown[:2]) or type(shown[2]) is not int:
-            return "unverified"
-        return "matched" if shown == expected else "stale"
+        # A narrow report may omit a task whose last published fields still agree.
+        # Expose only known reason codes, never values supplied by the board.
+        omitted = row.get("stale_in_latest_report", False)
+        invalid = type(omitted) is not bool
+        differences = []
+        if invalid:
+            differences.append("invalid_coverage")
+        elif omitted:
+            differences.append("not_in_latest_report")
+        for field, expected, kind in (
+            ("workflow_status", current["status"], str),
+            ("scope_version", current["scope_version"], str),
+            ("package_generation", current["package_generation"], int),
+        ):
+            shown = row.get(field)
+            if type(shown) is not kind or (kind is str and not shown.strip()):
+                invalid = True
+                differences.append("invalid_" + field)
+            elif shown != expected:
+                differences.append(field)
+        if not differences:
+            return {"state": "matched"}
+        state = "unverified" if invalid and omitted is not True else "stale"
+        return {"state": state, "differences": differences}
 
     def overview(self, workflow: Any, board_sync: Any, task_ids: Any) -> dict[str, Any]:
         """Compare exact tasks using one snapshot. No role-wide report or write authority."""
@@ -167,7 +184,7 @@ class BoardReadback:
             if "cards" not in snapshot:
                 item.update(state="unavailable", reason=snapshot["reason"])
             else:
-                item["state"] = self._compare(snapshot["cards"], key, current)
+                item.update(self._compare(snapshot["cards"], key, current))
         complete = all(x["state"] == "matched" for x in items)
         return {"status": "ok" if complete else "partial", "items": items}
 
