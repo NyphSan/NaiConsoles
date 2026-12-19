@@ -78,6 +78,41 @@ def verify(root):
     return metadata
 
 
+def release_identity(root):
+    """Return a verified desktop version/build label without reading user data."""
+    try:
+        metadata=verify(root)
+        encoded=json.dumps(metadata,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+        build=hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:12]
+        return f"{metadata['version']}（构建 {build}）",metadata
+    except (OSError,ValueError,KeyError,TypeError):
+        return "未知（清单或程序文件无法核验）",None
+
+
+def install_confirmation(root,source):
+    """Describe the verified source and installed builds and any retired board entry."""
+    if not (root/MANIFEST).exists() and not root.exists():
+        installed_label="无受管版本（新目录）"
+        installed=None
+    else:
+        installed_label,installed=release_identity(root)
+    target_label,target=release_identity(source)
+    message=(f"安装或更新到 {root}\n"
+             f"本机桌面版：{installed_label}\n"
+             f"目标桌面版：{target_label}\n"
+             "请先关闭使用本程序的窗口。保留业务数据和独立插件设置。")
+    old_board_entries={"web-board/board_runner.py","web-board/board_task_recovery.py"}
+    if installed is not None and target is not None:
+        removed=sorted((set(managed_files(installed)) & old_board_entries)-set(managed_files(target)))
+        if removed:
+            paths="\n".join(f"  {name}" for name in removed)
+            message+=("\n\n升级提示：目标版本会移出本机清单中的旧入口：\n"
+                      f"{paths}\n"
+                      "若登录计划任务指向这些安装目录路径，请先取消并核对计划任务动作。"
+                      "安装器不会自动修改系统计划任务。")
+    return message
+
+
 def move_program_file(source,target,*,replace=False):
     """Retry only the individual Windows rename, never the maintenance operation."""
     delays=iter((0.05,0.1,0.2,0.4,0.8))
@@ -544,7 +579,12 @@ def main():
             root=choose_installation(root,args.action)
             if root is None:return
         labels={"install":"安装或更新","rollback":"回退程序","uninstall":"卸载主程序"}
-        if not messagebox.askyesno("奈主控台",f"{labels[args.action]}到 {root}\n请先关闭使用本程序的窗口。保留业务数据和独立插件设置。",default="no"):
+        if args.action=="install":
+            confirmation=install_confirmation(root,SOURCE)
+        else:
+            confirmation=(f"{labels[args.action]}到 {root}\n"
+                         "请先关闭使用本程序的窗口。保留业务数据和独立插件设置。")
+        if not messagebox.askyesno("奈主控台",confirmation,default="no"):
             return
     result=run_action(args.confirm,"奈主控台 · 维护未完成",root,deploy,SOURCE,root,args.action)
     print(result)

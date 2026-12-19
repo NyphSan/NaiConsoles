@@ -40,6 +40,55 @@ class InstallTests(unittest.TestCase):
     def run_action(self,action="install"):
         return setup.deploy(self.source,self.root,action)
 
+    def confirmed_install(self,root,accept):
+        with patch.object(setup,"SOURCE",self.source),patch.object(
+                sys,"argv",["windows_setup.py","install","--confirm","--root",str(root)]),patch(
+                "tkinter.messagebox.askyesno",return_value=accept) as ask:
+            setup.main()
+        return ask.call_args.args[1]
+
+    def test_initial_install_confirmation(self):
+        root=self.root.parent/"初装确认"
+        message=self.confirmed_install(root,True)
+        self.assertIn("本机桌面版：无受管版本（新目录）",message)
+        self.assertRegex(message,r"目标桌面版：[^\n]+（构建 [0-9a-f]{12}）")
+        self.assertNotIn("升级提示",message)
+        self.assertEqual(setup.verify(root),setup.verify(self.source))
+        self.assertTrue((root/"var/workflow.sqlite3").is_file())
+
+    def test_legacy_upgrade_confirmation_and_cancel(self):
+        import shutil
+        legacy=self.source.parent/"旧版确认"
+        shutil.copytree(self.source,legacy)
+        for name in setup.RETIRED:
+            (legacy/name).write_bytes(b"legacy")
+        setup.write(legacy/setup.MANIFEST,setup.describe(legacy,setup.LEGACY_FILES))
+        setup.deploy(legacy,self.root,"install")
+        old=setup.verify(self.root)
+        old_label,_=setup.release_identity(self.root)
+        target_label,target_verified=setup.release_identity(self.source)
+        self.assertEqual(old["version"],target_verified["version"])
+        self.assertNotEqual(old_label,target_label)
+        old_db=setup.sha(self.db)
+
+        cancelled=self.confirmed_install(self.root,False)
+        self.assertIn("升级提示",cancelled)
+        self.assertIn("web-board/board_runner.py",cancelled)
+        self.assertIn("web-board/board_task_recovery.py",cancelled)
+        self.assertIn("计划任务",cancelled)
+        self.assertEqual(setup.verify(self.root),old)
+        self.assertTrue((self.root/"web-board/board_runner.py").is_file())
+        self.assertEqual(setup.sha(self.db),old_db)
+
+        accepted=self.confirmed_install(self.root,True)
+        self.assertIn("本机桌面版：",accepted)
+        self.assertIn("目标桌面版：",accepted)
+        self.assertIn("构建",accepted)
+        self.assertEqual(setup.verify(self.root),setup.verify(self.source))
+        for name in setup.RETIRED:
+            self.assertFalse((self.root/name).exists(),name)
+        self.assertEqual(setup.sha(self.db),old_db)
+
     def test_legacy_transition(self):
         import shutil
         legacy=self.source.parent/"legacy"
