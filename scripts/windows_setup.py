@@ -32,13 +32,14 @@ RETIRED={"plugins/control-console/"+n+".py" for n in ("client","execution_contro
 RETIRED.update({"web-board/board_runner.py","web-board/board_task_recovery.py"})
 RETIRED.update("tools/workflow-runtime/workflow_"+n+".py" for n in
                ("agent_executor","application","context_packet","dispatch","native_entry","native_runner","service","supervisor"))
-FILES=sorted(set(LEGACY_FILES)-RETIRED)
+PREVIEW_FILES=sorted(set(LEGACY_FILES)-RETIRED)
+FILES=sorted([*PREVIEW_FILES,"plugins/art-review/art_review.py"])
 
 
 def managed_files(metadata):
     files=metadata.get("files") if isinstance(metadata,dict) else None
     if isinstance(files,dict):
-        for allowed in (FILES,LEGACY_FILES):
+        for allowed in (FILES,PREVIEW_FILES,LEGACY_FILES):
             if sorted(files)==allowed:
                 return allowed
     raise ValueError("程序文件清单不受支持")
@@ -113,7 +114,7 @@ def install_confirmation(root,source):
     return message
 
 
-def move_program_file(source,target,*,replace=False):
+def move_program_file(source,target,*,replace=False,migrating=False):
     """Retry only the individual Windows rename, never the maintenance operation."""
     delays=iter((0.05,0.1,0.2,0.4,0.8))
     while True:
@@ -125,9 +126,13 @@ def move_program_file(source,target,*,replace=False):
             return
         except OSError as exc:
             code=getattr(exc,"winerror",None)
-            runtime_move=(not replace and source.name==target.name=="runtime"
-                          and source.is_dir() and not target.exists())
-            if code not in (32,33) and not (code==5 and (runtime_move or (replace and target.is_file()))):
+            # The verification process just exited. Windows can still hold the
+            # staged interpreter open briefly. Never replace a migration target.
+            if migrating and (target.exists() or target.is_symlink()):
+                raise
+            directory_move=(not replace and (migrating or source.name==target.name=="runtime")
+                            and source.is_dir() and not target.exists())
+            if code not in (32,33) and not (code==5 and (directory_move or (replace and target.is_file()))):
                 raise
             delay=next(delays,None)
             if delay is None:
@@ -156,16 +161,20 @@ def safe(root,name):
 def user_guide(version,bundled):
     runtime=("已内置 Windows x64 专用 Python 3.14 和 Tcl/Tk，无需另装 Python。"
              if bundled else "需要 Python 3.11+，请包含 Tk 并加入 PATH。")
-    sections=[f"奈主控台 {version}  |  Windows 本机测试包\n{runtime}",
+    sections=[f"奈主控台 {version}  |  Windows 内测候选\n{runtime}",
               "首次安装\n完整解压后双击 Install.cmd，记下所选安装目录。默认目录为 %LOCALAPPDATA%\\NaiConsoles。\n"
               "新目录会使用独立的空数据库。已有工程请先看下方的升级或迁移说明。",
               "日常使用  |  从安装目录打开\n"
-              "NaiConsoles.cmd  管理任务、项目、岗位和备份\n"
+              "NaiConsoles.cmd  管理任务、提交文本、验收、管理项目与备份\n"
               "NewTask.cmd      新建任务\nReviewTask.cmd   验收当前用户负责的交付\n"
               "OpenBoard.cmd    在浏览器查看本机概览。独立模式使用动态端口，关闭服务窗口即结束。\n"
-              "只在可信本机使用。默认安装不改 Codex 设置，不自动派发任务。"]
+              "只在可信本机使用。默认安装不改 Codex 设置，不自动派发任务。",
+              "首次交付\n新建任务时勾选「允许本机角色提交文本」，在任务详情点击「提交文本」。\n"
+              "角色身份自报。请验收人独立核实来源，再点击「核对交付」。按 F1 可查看完整操作说明。"]
     if bundled:
-        sections.append("可选连接  |  从解压目录打开\n接入 Codex 需要本机 Codex CLI。运行 Connect.cmd，选择安装目录并重启客户端。已有同名连接时停止。\n"
+        sections.append("可选连接  |  从解压目录打开\n接入 Codex 需要本机 Codex CLI。已有协作插件时请选择 ConnectSidebar.cmd，仅连接侧栏。\n"
+                        "需要同时注册只读任务查询时可运行 Connect.cmd。选择安装目录并重启客户端。\n"
+                        "在本机管理的「插件」中启用美术审核后，从侧栏「插件」进入本机审核台。\n"
                         "已连接的用户在升级、回退或卸载前先运行 Disconnect.cmd 并退出客户端，升级或回退后重新连接。")
     sections.append("维护  |  从解压目录打开\n先在本机管理中备份数据，再关闭相关窗口。\n"
                     "升级用新版 Install.cmd 选择原安装目录。Rollback.cmd 回退程序版本，不恢复旧数据。\n"
@@ -209,8 +218,9 @@ def package(source,output,bundled=False):
     if bundled:
         (output/"Migrate.cmd").write_text('@echo off\ncd /d "%~dp0"\n"%~dp0runtime\\python.exe" -X utf8 -B scripts/windows_setup.py migrate\npause\n',encoding="ascii")
         shutil.copyfile(source/"scripts/desktop_link.py",output/"scripts/desktop_link.py")
-        for name in ("Connect","Disconnect"):
-            (output/(name+".cmd")).write_text('@echo off\ncd /d "%~dp0"\n"%~dp0runtime\\python.exe" -X utf8 -B scripts/desktop_link.py '+name.lower()+' --confirm\nset "nai_exit=%errorlevel%"\npause\nexit /b %nai_exit%\n',encoding="ascii")
+        for name in ("Connect","Disconnect","ConnectSidebar"):
+            action="connect --sidebar-only" if name=="ConnectSidebar" else name.lower()
+            (output/(name+".cmd")).write_text('@echo off\ncd /d "%~dp0"\n"%~dp0runtime\\python.exe" -X utf8 -B scripts/desktop_link.py '+action+' --confirm\nset "nai_exit=%errorlevel%"\npause\nexit /b %nai_exit%\n',encoding="ascii")
         for cmd in ("Install","Uninstall","Rollback"):
             path=output/(cmd+".cmd")
             path.write_text(path.read_text(encoding="ascii").replace("python -X",r'"%~dp0runtime\python.exe" -X'),encoding="ascii")
@@ -504,7 +514,7 @@ if data["health"]!="ok" or data["total"]!=int(sys.argv[1]):
 """
         subprocess.run([python_for(app),"-B","-X","utf8","-c",probe,str(info["tasks"])],
                        cwd=app,check=True,timeout=30)
-        app.rename(target)
+        move_program_file(app,target,migrating=True)
     return info
 
 

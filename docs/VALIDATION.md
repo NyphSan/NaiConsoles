@@ -1,6 +1,42 @@
 # 验证覆盖
 
-## Windows 桌面预览版
+## Windows 桌面 1.0.0 内测候选
+
+### 本机交付
+
+运行桌面单测后可用空工作库复验。创建任务时勾选「允许本机角色提交文本」，填入角色名和两条标准，在详情里提交第一份文本。验收人应看见身份自报提示与待验收状态。退回后安排补交，第二版在恢复领取前不应允许提交。恢复后再交一份文本，两条标准均关联原件 1，接受后检查详情与加密备份，第一版原件仍须保留。
+
+旧任务、未勾选的任务、已领取或暂停中的任务不允许通过此入口提交。窗口开启后切换项目归属、暂停再恢复，旧确认都应失效。自动测试使用临时数据，未证明操作者身份。进程被强制终止时，原件有可能已经落盘而数据库尚未提交。请先核对任务历史和原件，程序不会覆盖同名文件。
+
+### 从固定安装源构建
+
+在 Windows x64 还原内测运行环境时，从 [Python 3.14.2 官方目录](https://www.python.org/ftp/python/3.14.2/amd64/) 取回 exe.msi、lib.msi、core.msi 和 tcltk.msi，按原文件名放在同一目录。脚本按 check_runtime_sources.py 中的固定 SHA-256 校验并只读提取，无需运行这些安装器。指定目录后，缺少或不匹配的文件会阻止构建。省略该变量时，沿用本机 CPython 3.14 x64 目录构建，发行检查仍会拦截清单与冻结版本不符的环境。
+
+在源码根目录的 PowerShell 中，使用尚不存在的输出文件名。构建期间会使用临时安装、窗口与动态本机端口。检测到 Codex CLI 时还会在临时配置中检查注册、读取与断开。
+
+~~~powershell
+$env:NAICONSOLES_RUNTIME_MSI = (Resolve-Path ../python-msi).Path
+python -X utf8 -B scripts/build_windows.py ../candidate.zip
+python -X utf8 -B scripts/release_check.py ../candidate.zip
+python -X utf8 -B scripts/check_runtime_sources.py ../candidate.zip $env:NAICONSOLES_RUNTIME_MSI --vc-signatures
+~~~
+
+可选的 VC 检查用 Windows 文件信任验证读取二进制内嵌签名，按同次验证的签名者和文件版本核对。信任查询仅用本机缓存，不能证明在线吊销状态。单个依赖的签名不能证明整个应用已签名。
+
+### 安装、迁移和离线测试
+
+先分别核对两个可信包。下面的旧包指带内置运行环境的 0.4.56。入口测试需要 pywin32，连接检查需要 Codex CLI，浏览器检查需要 Chrome 或 Edge。窗口测试期间请勿操作测试窗口。第一条命令在独立 Windows 桌面中运行真实的安装和迁移入口，覆盖旧解释器制作的加密备份。第二条检查升级、故障恢复、原生布局和浏览器。离线验收包仅供受控测试，普通使用请取应用包。
+
+~~~powershell
+python -X utf8 -B tests/windows_entry_smoke.py ../candidate.zip --previous ../old.zip --link
+python -X utf8 -B tests/windows_upgrade_smoke.py ../old.zip ../candidate.zip --check-review --check-native --check-interrupt --check-browser
+python -X utf8 -B tests/standalone_browser_smoke.py ../candidate.zip
+python -X utf8 -B scripts/build_offline_qa.py ../old.zip ../candidate.zip ../offline-qa.zip
+~~~
+
+完整解压验收包，按 README.txt 运行 Check.cmd 和 CheckBrowser.cmd。用 scripts/check_qa_reports.py 传入同一对 ZIP 及本次报告，可核实报告之间的版本和步骤一致性。干净 Windows、双账户、登录态客户端、默认浏览器交接、混合 DPI 实机和对外分发条件需要各自的证据。
+
+### 源码验证
 
 在仓库根目录运行以下命令，分别检查桌面功能、安装与回滚、第三方文件清单及版本约束。测试使用系统 Python 和临时目录。内置 Python 的完整离线包另有运行库和许可验证。
 
@@ -19,7 +55,7 @@ git -c core.autocrlf=false archive --format=zip --output=../NaiConsoles-source.z
 
 发布前应从新检出的源码复核第三方文件。`web-board/vendor/` 各文件按 `PROVENANCE.json` 锁定的原始字节保存。jKanban 的许可文件使用 CRLF，Dragula 的许可文件使用 LF。遇到不一致时先核对 Git 换行转换和实际文件，保留校验基准。
 
-## 独立工作流与协作看板
+## 独立工作流与协作看板（早期测试记录）
 
 本发布在 Windows / Python 3.14 / Node.js 环境进行本地合成验证；不访问生产任务库、现有组织看板、业务工程、QQ或模型服务。
 

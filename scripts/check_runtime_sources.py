@@ -129,23 +129,109 @@ def verify_resources(z, root):
         print("verified standard library",len(lib.namelist()),"Tcl/Tk",len(resources),"license and search path")
 
 
+# Get-AuthenticodeSignature prefers a system catalog over a PE's embedded signature.
+# Request the file trust policy directly and read the leaf from that same trust state.
+VERIFY_EMBEDDED = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+public static class EmbeddedSignature {
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct FileInfo {
+        public int size;
+        public string path;
+        public IntPtr handle, subject;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct TrustData {
+        public int size;
+        public IntPtr callback, client;
+        public int uiChoice, revocation, choice;
+        public IntPtr file;
+        public int stateAction;
+        public IntPtr state, url;
+        public int flags, context;
+        public IntPtr settings;
+    }
+
+    // Only the leading fields of CRYPT_PROVIDER_CERT are needed.
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProviderCert {
+        public int size;
+        public IntPtr cert;
+    }
+
+    [DllImport("wintrust.dll")]
+    static extern int WinVerifyTrust(IntPtr window, ref Guid policy, ref TrustData data);
+    [DllImport("wintrust.dll")]
+    static extern IntPtr WTHelperProvDataFromStateData(IntPtr state);
+    [DllImport("wintrust.dll")]
+    static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr provider, int index, bool counter, int counterIndex);
+    [DllImport("wintrust.dll")]
+    static extern IntPtr WTHelperGetProvCertFromChain(IntPtr signer, int index);
+
+    public static X509Certificate2 Verify(string path) {
+        Guid policy = new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE"); // GENERIC_VERIFY_V2
+        FileInfo file = new FileInfo { size = Marshal.SizeOf(typeof(FileInfo)), path = path };
+        TrustData data = new TrustData {
+            size = Marshal.SizeOf(typeof(TrustData)),
+            uiChoice = 2,     // WTD_UI_NONE
+            choice = 1,       // WTD_CHOICE_FILE (embedded only)
+            stateAction = 1,  // WTD_STATEACTION_VERIFY
+            flags = 0x1000    // WTD_CACHE_ONLY_URL_RETRIEVAL, otherwise default trust policy
+        };
+        data.file = Marshal.AllocHGlobal(file.size);
+        try {
+            Marshal.StructureToPtr(file, data.file, false);
+            try {
+                int result = WinVerifyTrust(IntPtr.Zero, ref policy, ref data);
+                if (result != 0)
+                    throw new InvalidOperationException("WinVerifyTrust: 0x" + result.ToString("X8"));
+                if (data.state == IntPtr.Zero) throw new InvalidOperationException("Missing trust state");
+                IntPtr provider = WTHelperProvDataFromStateData(data.state);
+                if (provider == IntPtr.Zero) throw new InvalidOperationException("Missing trust provider");
+                IntPtr signer = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
+                if (signer == IntPtr.Zero) throw new InvalidOperationException("Missing signer");
+                IntPtr leaf = WTHelperGetProvCertFromChain(signer, 0);
+                if (leaf == IntPtr.Zero) throw new InvalidOperationException("Missing signer certificate");
+                ProviderCert cert = (ProviderCert)Marshal.PtrToStructure(leaf, typeof(ProviderCert));
+                return new X509Certificate2(cert.cert);
+            } finally {
+                data.stateAction = 2; // WTD_STATEACTION_CLOSE
+                WinVerifyTrust(IntPtr.Zero, ref policy, ref data);
+                Marshal.DestroyStructure(data.file, typeof(FileInfo));
+            }
+        } finally {
+            Marshal.FreeHGlobal(data.file);
+        }
+    }
+}
+'@
+$file = Get-Item -LiteralPath $env:NAI_CHECK_DLL
+try {
+    $cert = [EmbeddedSignature]::Verify($file.FullName)
+    [ordered]@{status='Valid'; type='Authenticode'; signer=$cert.Subject;
+        thumbprint=$cert.Thumbprint; version=$file.VersionInfo.FileVersion} | ConvertTo-Json -Compress
+} catch {
+    [ordered]@{status=$_.Exception.GetBaseException().Message; type='Authenticode'} | ConvertTo-Json -Compress
+}
+"""
+
+
 def verify_vc_signatures(z, root):
     # Only inspect fixed filenames after byte comparison with the PSF MSI.
-    command = """
-    $ErrorActionPreference = 'Stop'
-    $file = Get-Item -LiteralPath $env:NAI_CHECK_DLL
-    $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
-    [Console]::OutputEncoding = [Text.Encoding]::UTF8
-    [ordered]@{status=[string]$sig.Status; type=[string]$sig.SignatureType;
-        signer=$sig.SignerCertificate.Subject; thumbprint=$sig.SignerCertificate.Thumbprint;
-        version=$file.VersionInfo.FileVersion} | ConvertTo-Json -Compress
-    """
     shell=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
     for name in ("vcruntime140.dll","vcruntime140_1.dll"):
         path=root/name
         data=z.read("runtime/"+name)
         path.write_bytes(data)
-        raw=subprocess.check_output([str(shell),"-NoProfile","-NonInteractive","-Command",command],
+        raw=subprocess.check_output([str(shell),"-NoProfile","-NonInteractive","-Command",VERIFY_EMBEDDED],
                                     env=dict(os.environ,NAI_CHECK_DLL=str(path),PSModulePath=str(shell.parent/"Modules")),timeout=60)
         info=json.loads(raw.decode("utf-8-sig"))
         if (info["status"]!="Valid" or info["type"]!="Authenticode"

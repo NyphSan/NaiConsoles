@@ -157,7 +157,7 @@ def run(scale):
                     assert "已暂停领取" in body.get("1.0","end") and body.yview()[0]==0
                     import sqlite3
                     from contextlib import closing
-                    manager.new_task.submit(case.var,dict(case.data,task_id="SECOND"),case.actor)
+                    manager.new_task.submit(case.var,dict(case.data,task_id="SECOND",local_role=True),case.actor)
                     with closing(sqlite3.connect(case.var/"workflow.sqlite3")) as db,db:
                         db.execute("""INSERT INTO workflow_events(event_id,task_id,kind,actor,package_generation,created_at,payload)
                                       VALUES('invalid-test','TEST-NEW','execution_authorization','test',1,1,'PRIVATE-TEST')""")
@@ -177,6 +177,21 @@ def run(scale):
                     needed=tree.tk.call("font","measure",font,states["TEST-NEW"])+8
                     assert tree.column("status","width")>=needed,(scale,needed,tree.column("status","width"))
                     print(scale,"PASS: isolated authorization warning",needed,tree.column("status","width"))
+                    if hasattr(rt,"delivery_preview"):
+                        tree.selection_set(next(i for i in tree.get_children() if tree.set(i,"id")=="SECOND"))
+                        button(win,"任务详情").invoke()
+                        detail=next(w for w in win.winfo_children() if isinstance(w,tk.Toplevel))
+                        detail.geometry("1x1+10+10")
+                        detail.update()
+                        assert not clipped(detail),clipped(detail)
+                        button(detail,"提交文本").invoke()
+                        editor=detail.children["delivery"]
+                        editor.geometry("1x1+10+10")
+                        editor.update()
+                        print(scale,"delivery minimum",editor.winfo_width(),editor.winfo_height(),clipped(editor))
+                        assert not clipped(editor),clipped(editor)
+                        button(editor,"取消").invoke()
+                        detail.destroy()
                 if name=="create":
                     win.geometry("1x1")
                     win.update()

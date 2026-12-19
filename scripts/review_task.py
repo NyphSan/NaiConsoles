@@ -208,6 +208,7 @@ def inspect_result(var,conn,row,actor,*,returned=False):
             entry["issue"]="原件缺失、链接异常或非可预览 UTF-8 文本"
     return dict(task=row["task_id"],actor=actor,event=event,history_head=state["seq"],scope=row["scope_version"],
                 generation=row["package_generation"],worker=row["worker"],goal=spec["goal"],
+                local_role=result.get("submission_mode")=="local_role",
                 criteria=spec["acceptance"],constraints=fields["constraints"],bound=bound,entries=entries,
                 fingerprint=hashlib.sha256((row["payload"]+row["result"]).encode()).hexdigest())
 
@@ -284,6 +285,73 @@ def check_project(conn,var,task,project):
     if not conn.execute("""SELECT 1 FROM scoped_tasks WHERE task_id=?
                             AND coalesce(project_label,'未关联')=?""",(task,project)).fetchone():
         raise ValueError("任务所属项目已变化，请返回列表刷新")
+
+
+def _delivery_snapshot(var,conn,row,actor,project):
+    if row is None or row["status"]!="submitted":
+        raise ValueError("仅未领取的已提交任务可在本机交付，请刷新详情")
+    task=row["task_id"]
+    issue=project_view(conn,var,require_mapping=True)
+    if issue:raise ValueError(issue)
+    actual=conn.execute("SELECT project_label FROM scoped_tasks WHERE task_id=?",(task,)).fetchone()[0]
+    if project and project!=(actual or "未关联"):
+        raise ValueError("任务所属项目已变化，请返回列表刷新")
+    state=_control_state(conn,task,actor)
+    root,fields,spec,bound=verified_package(var,conn,row,actor)
+    if fields.get("local_role") is not True:
+        raise ValueError("创建任务时未允许本机角色提交")
+    if not state["enabled"]:
+        raise ValueError("任务已暂停，请先核对原因并恢复领取")
+    if json.loads(row["dependencies"])!=sorted(fields["deps"]):
+        raise ValueError("任务依赖与原始包不一致")
+    if not nt.Workflow._dependencies_accepted(conn,row):
+        raise ValueError("请先完成前置任务的验收")
+    return dict(state,project_filter=project,project=actual,worker=row["worker"],goal=spec["goal"],
+                criteria=spec["acceptance"],next_action=spec["next_action"],bound=bound,
+                package=root.name)
+
+
+def delivery_preview(var,task,*,project=""):
+    conn=connect(var)
+    try:
+        row=conn.execute("SELECT * FROM tasks WHERE task_id=?",(task,)).fetchone()
+        return _delivery_snapshot(var,conn,row,nt.owner(),project)
+    finally:
+        conn.close()
+
+
+def check_text_delivery(expected,worker,content):
+    if not isinstance(worker,str) or worker!=expected["worker"] or re.match(r"^(?:win:|s-1-\d)",worker,re.I):
+        raise ValueError("请填写任务指定的负责人角色名，不能使用 Windows 账户")
+    if (not isinstance(content,str) or not content.strip() or content.startswith("\ufeff")
+            or len(content.encode("utf-8"))>512*1024
+            or any((ord(c)<32 and c not in "\r\n\t") or 127<=ord(c)<=159 for c in content)):
+        raise ValueError("请输入非空纯文本，限 512 KiB UTF-8，不含 BOM 或异常控制字符")
+
+
+def deliver(var,expected,worker,content):
+    check_text_delivery(expected,worker,content)
+    task=expected["task"]
+    project=expected["project_filter"]
+    def guard(db,row):
+        current=_delivery_snapshot(var,db,row,nt.owner(),project)
+        if current["project"]!=expected["project"]:
+            raise ValueError("任务所属项目已变化，请返回列表刷新")
+        if current!=expected:
+            raise ValueError("任务已变化，请刷新详情后重新核对")
+    file=var/"workflow.sqlite3"
+    if file.resolve()!=file or not file.is_file():
+        raise ValueError("本机工作库不可用")
+    # Fixed relative name for this generation. The runtime refuses overwrites.
+    path=expected["bound"]+"/submission.txt"
+    result=nt.Workflow(file).submit_local_text(task,worker,expected["scope"],expected["generation"],
+                                              path,content,submission_guard=guard)
+    review=preview(var,task,project=project)
+    if (review["event"]!=result["event_id"] or not review["local_role"]
+            or review["generation"]!=expected["generation"] or len(review["entries"])!=1
+            or review["entries"][0].get("text")!=content or review["entries"][0]["path"]!=path):
+        raise RuntimeError("交付已写入，回读结果有变化，请核对历史，勿重复提交")
+    return review["event"]
 
 
 def preview(var,task,*,project=""):
@@ -448,6 +516,8 @@ def build_window(app,var,*,initial_task=None,project=""):
                 body.insert("end",message or "当前 Windows 用户暂无待验收任务。")
                 return
             r=preview(var,picker.get(),project=project)
+            if r["local_role"]:
+                body.insert("end","本机角色交付 · 身份自报，请独立核实来源和正文。\n")
             body.insert("end",f"任务 {r['task']} · {r['scope']} · {r['worker']}\n交付事件 {r['event']}\n目标 {r['goal']}\n约束 {r['constraints'] or '未提供'}\n写入范围 {r['bound']}\n\n验收标准\n")
             multiple=len(r["criteria"])>1 or len(r["entries"])>1
             if multiple and r["entries"]:

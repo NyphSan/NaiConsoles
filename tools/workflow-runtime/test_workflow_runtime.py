@@ -1,3 +1,4 @@
+import hashlib
 import json
 import multiprocessing
 import os
@@ -5,9 +6,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from workflow_runtime import ContractError, Workflow, WorkflowError
 
@@ -40,6 +44,193 @@ class WorkflowRuntimeTests(unittest.TestCase):
         self.assertTrue(claim["claimed"])
         self.wf.start(task, "worker-1", claim["claim_token"])
         return claim["claim_token"]
+
+    def local_package(self, task="A", deps=None):
+        spec = {"goal": "write", "inputs": [], "acceptance": ["manual review"],
+                "write_bounds": ["first.txt", "second.txt"], "next_action": "deliver"}
+        self.wf.submit_package({**self.contract(task, deps), "package_spec": spec}, "owner-1")
+        return spec
+
+    def local_text(self, **overrides):
+        args = {"task_id": "A", "actor": "worker-1", "scope_version": "v1", "package_generation": 1,
+                "artifact_path": "first.txt", "content": "原件\n", "submission_guard": lambda db, row: None}
+        return self.wf.submit_local_text(**{**args, **overrides})
+
+    def assert_no_local_work(self):
+        with closing(sqlite3.connect(self.state)) as db:
+            row = db.execute("""SELECT status,claim_generation,claim_token,lease_until,result FROM tasks
+                                WHERE task_id='A'""").fetchone()
+        self.assertEqual(row, ("submitted", 0, None, None, None))
+        self.assertEqual([e["kind"] for e in self.wf.list_task_events("A")], ["submitted"])
+        self.assertEqual(self.wf.list_handoffs(kind="result"), [])
+
+    def test_local_text_delivers_only_selected_task_and_leaves_acceptance_pending(self):
+        self.local_package("other")
+        self.local_package()
+        self.local_package("dependent", ["A"])
+        receipt = self.local_text()
+        self.assertEqual(set(receipt), {"task_id", "status", "event_id", "idempotent", "result", "handoff"})
+        self.assertEqual(receipt["status"], "result")
+        self.assertEqual(receipt["handoff"]["recipient"], "owner-1")
+        self.assertEqual(receipt["handoff"]["state"], "pending")
+        artifact = self.root / "first.txt"
+        data = "原件\n".encode()
+        self.assertEqual(artifact.read_bytes(), data)
+        self.assertEqual(receipt["result"], {
+            "scope_version": "v1", "summary": "本机角色提交文本（身份自报）", "submission_mode": "local_role",
+            "artifacts": [{"path": str(artifact.resolve()), "size": len(data),
+                           "sha256": hashlib.sha256(data).hexdigest()}]})
+        events = self.wf.list_task_events("A")
+        self.assertEqual([e["kind"] for e in events],
+                         ["submitted", "claimed", "started", "artifact_write", "result"])
+        self.assertEqual([e["actor"] for e in events[1:]], ["worker-1"] * 4)
+        self.assertEqual(events[-1]["payload"]["result"], receipt["result"])
+        self.assertNotIn("claim_token", json.dumps([receipt, events]))
+        self.assertEqual([r["task_id"] for r in self.wf.list_tasks("ready")], ["other"])
+        with self.assertRaises(WorkflowError):
+            self.local_text(artifact_path="second.txt")
+        self.assertFalse((self.root / "second.txt").exists())
+        self.assertEqual(Workflow(self.state).accept("A", "owner-1", "reviewed")["status"], "accepted")
+        self.assertEqual({r["task_id"] for r in self.wf.list_tasks("ready")}, {"dependent", "other"})
+
+    def test_local_text_requires_guard_before_claim_and_propagates_refusal(self):
+        self.local_package()
+
+        def reject(db, row):
+            self.assertTrue(db.in_transaction)
+            self.assertEqual((row["task_id"], row["status"], row["claim_token"]), ("A", "submitted", None))
+            with closing(sqlite3.connect(self.state, timeout=0)) as other:
+                with self.assertRaises(sqlite3.OperationalError):
+                    other.execute("BEGIN IMMEDIATE")
+            raise ValueError("opt-in revoked")
+
+        with self.assertRaises(ContractError):
+            self.local_text(submission_guard=None)
+        with self.assertRaisesRegex(WorkflowError, "guard refused"):
+            self.local_text(submission_guard=lambda db, row: False)
+        with self.assertRaisesRegex(WorkflowError, "ended the transaction"):
+            self.local_text(submission_guard=lambda db, row: db.rollback())
+        with self.assertRaisesRegex(ValueError, "opt-in revoked"):
+            self.local_text(submission_guard=reject)
+        self.assert_no_local_work()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_local_text_rejects_wrong_role_invalid_content_and_unsafe_or_existing_path(self):
+        self.local_package()
+        existing = self.root / "second.txt"
+        existing.write_bytes(b"preserve")
+        for changes in ({"task_id": "unknown"}, {"actor": "owner-1"}, {"actor": "worker-2"},
+                        {"package_generation": True}, {"content": " "}, {"content": "文" * 350000},
+                        {"artifact_path": "../escape.txt"}, {"artifact_path": "outside.txt"},
+                        {"artifact_path": "second.txt"}):
+            with self.subTest(fields=list(changes)), self.assertRaises(WorkflowError):
+                self.local_text(**changes)
+        self.assert_no_local_work()
+        self.assertEqual(list(self.root.iterdir()), [existing])
+        self.assertEqual(existing.read_bytes(), b"preserve")
+        self.assertFalse((self.base / "escape.txt").exists())
+
+    def test_local_text_respects_dependencies_pause_cancel_and_live_claim(self):
+        self.local_package()
+        self.local_package("dependent", ["A"])
+        with self.assertRaisesRegex(WorkflowError, "dependencies_not_accepted"):
+            self.local_text(task_id="dependent")
+        self.wf.set_execution_authorization("A", "owner-1", "pause", "v1", 1, "hold")
+        with self.assertRaisesRegex(WorkflowError, "execution_paused"):
+            self.local_text()
+        self.wf.set_execution_authorization("A", "owner-1", "resume", "v1", 1, "resume")
+        token = self.wf.claim("worker-1", task_id="A")["claim_token"]
+        with self.assertRaisesRegex(WorkflowError, "task_not_submitted"):
+            self.local_text()
+        self.wf.start("A", "worker-1", token)
+        self.local_package("cancelled")
+        with closing(self.wf._tx()) as db, db:
+            self.wf._append_event(db, "cancelled", 1, "execution_authorization", "owner-1",
+                                  {"decision": "cancel"}, 1)
+        with self.assertRaisesRegex(WorkflowError, "execution_paused"):
+            self.local_text(task_id="cancelled")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_local_text_cannot_reuse_stale_version_or_generation_after_revision(self):
+        spec = self.local_package()
+        self.local_text()
+        self.wf.reject_result("A", "owner-1", "change", "first.txt", "revise")
+        self.wf.analyze_blocked("A", "owner-1", "rewrite", "first.txt", "revise", "revise")
+        self.wf.revise("A", "owner-1", "v2", spec)
+        for version, generation in (("v1", 2), ("v2", 1)):
+            with self.assertRaisesRegex(WorkflowError, "stale"):
+                self.local_text(artifact_path="second.txt", scope_version=version, package_generation=generation)
+        receipt = self.local_text(artifact_path="second.txt", scope_version="v2", package_generation=2)
+        self.assertEqual(receipt["handoff"]["generation"], 2)
+        self.assertEqual((self.root / "first.txt").read_bytes(), "原件\n".encode())
+
+    def test_local_text_handles_write_and_late_handoff_failures_without_losing_retry(self):
+        self.local_package()
+        for operation in ("fdopen", "fsync"):
+            with patch("workflow_runtime.os." + operation, side_effect=OSError("storage failed")):
+                with self.assertRaisesRegex(OSError, "storage failed"):
+                    self.local_text()
+            self.assert_no_local_work()
+            self.assertEqual(list(self.root.iterdir()), [])
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("""CREATE TRIGGER refuse_result BEFORE INSERT ON workflow_handoffs
+                          WHEN NEW.kind='result' BEGIN SELECT RAISE(ABORT,'handoff failed'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "handoff failed"):
+            self.local_text()
+        self.assert_no_local_work()
+        self.assertEqual(list(self.root.iterdir()), [])
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("DROP TRIGGER refuse_result")
+        self.assertEqual(self.local_text()["status"], "result")
+
+    def test_local_text_cleans_file_even_if_commit_fails(self):
+        self.local_package()
+
+        def refuse_commit(db, row):
+            def authorize(action, statement, *_):
+                if action == sqlite3.SQLITE_TRANSACTION and statement == "COMMIT":
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+            db.set_authorizer(authorize)
+
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.local_text(submission_guard=refuse_commit)
+        self.assert_no_local_work()
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual(self.local_text()["status"], "result")
+
+    def test_local_text_rollback_preserves_replacement_file(self):
+        self.local_package()
+        original_result_value = self.wf._result_value
+
+        def replaced(root, result):
+            replacement = self.base / "replacement.txt"
+            replacement.write_bytes(b"external change")
+            replacement.replace(self.root / "first.txt")
+            return original_result_value(root, result)
+
+        with patch.object(self.wf, "_result_value", side_effect=replaced):
+            with self.assertRaisesRegex(WorkflowError, "artifact changed"):
+                self.local_text()
+        self.assert_no_local_work()
+        self.assertEqual((self.root / "first.txt").read_bytes(), b"external change")
+
+    def test_competing_local_submissions_create_only_one_file_and_result(self):
+        self.local_package()
+        ready = threading.Barrier(2, timeout=5)
+
+        def submit(name):
+            ready.wait()
+            try:
+                return self.local_text(artifact_path=name)["status"]
+            except WorkflowError as exc:
+                return str(exc)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(submit, ["first.txt", "second.txt"]))
+        self.assertCountEqual(outcomes, ["result", "task_not_submitted"])
+        self.assertEqual(len(list(self.root.iterdir())), 1)
+        self.assertEqual(len(self.wf.list_handoffs(kind="result")), 1)
 
     def test_competing_process_claim_is_atomic(self):
         self.wf.submit(self.contract())

@@ -19,8 +19,26 @@ from serve import Handler, ROOT, board_progress
 HOME = ROOT.parent
 RELEASE_FILE = HOME / "var/desktop-release.json"
 INSTANCE = uuid.uuid4().hex
-HOST_VERSION = "0.4.56"
+HOST_VERSION = "1.0.0"
 PAGE = HOME / "plugins/nai-sidebar-preview/ui/index.html"
+
+
+def _art_adapter():
+    # Only load the packaged adapter. The settings contain no paths or commands.
+    import importlib.util
+    path=HOME/"plugins/art-review/art_review.py"
+    if not path.is_file() or path.resolve()!=path:return None
+    spec=importlib.util.spec_from_file_location("nai_art_review",path)
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ART_REVIEW=_art_adapter()
+
+
+def plugin_snapshot():
+    return dict(identity(),art_review=ART_REVIEW.overview(HOME) if ART_REVIEW else None)
 
 
 def task_detail(conn, task_id, before, project=""):
@@ -411,6 +429,8 @@ class Console(Handler):
                 try:
                     params = parse_qs(urlsplit(self.path).query, strict_parsing=True,
                                       keep_blank_values=True, max_num_fields=8)
+                    if path=="/api/console" and params=={"plugin":["art-review"]}:
+                        return self._json(200,plugin_snapshot())
                     if set(params)-{"q","status","worker","limit","offset","task_id","before","project"} or any(len(v)!=1 for v in params.values()):
                         raise ValueError
                     values = {k:int(v[0]) if k in ("limit","offset","before") else v[0] for k,v in params.items()}

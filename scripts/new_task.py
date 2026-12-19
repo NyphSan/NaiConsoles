@@ -77,6 +77,13 @@ def normalize(values):
         raise ValueError("请缩短约束或减少输入项")
     if len(set(data["deps"]))!=len(data["deps"]) or data["task_id"] in data["deps"]:
         raise ValueError("依赖重复或包含自身")
+    if type(values.get("local_role",False)) is not bool:
+        raise ValueError("请重新选择交付方式")
+    if values.get("local_role"):
+        if re.match(r"^(?:win:|s-1-\d)",data["worker"],re.I):
+            raise ValueError("本机角色仅填写角色名，不能声明 Windows 账户")
+        # Covered by the original package digest. Older tasks have no such opt-in.
+        data["local_role"]=True
     return data
 
 
@@ -187,8 +194,14 @@ def build_window(app,var,*,on_locate=None):
             box.configure(yscrollcommand=scroll.set)
         widgets[k]=box
     widgets["task_id"].insert("1.0","NC-"+uuid.uuid4().hex[:12].upper())
+    local_role=tk.BooleanVar(master=app)
+    ttk.Checkbutton(ui,name="local_role",variable=local_role,
+                    text="允许本机角色提交文本（仅限可信设备，角色身份自报）").grid(
+                        row=11,columnspan=2,sticky="w",pady=(6,0))
     def values():
-        return {k:b.get("1.0","end-1c") for k,b in widgets.items()}
+        data={k:b.get("1.0","end-1c") for k,b in widgets.items()}
+        if local_role.get():data["local_role"]=True
+        return data
     baseline=values()
     def save_draft(data):
         nonlocal baseline
@@ -227,15 +240,16 @@ def build_window(app,var,*,on_locate=None):
                 if draft.resolve()!=draft or not draft.is_file() or draft.stat().st_nlink!=1:
                     raise ValueError("草稿路径异常")
                 saved=json.loads(draft.read_bytes())
-                if not isinstance(saved,dict) or set(saved)!=set(FIELDS) or any(
-                        not isinstance(v,str) or chr(0) in v for v in saved.values()):
+                if (not isinstance(saved,dict) or set(saved)-{"local_role"}!=set(FIELDS)
+                        or type(saved.get("local_role",False)) is not bool
+                        or any(not isinstance(saved[k],str) or chr(0) in saved[k] for k in FIELDS)):
                     raise ValueError("草稿字段不完整或格式异常，原表单已保留")
-                for value in saved.values():
-                    value.encode("utf-8")
+                for k in FIELDS:saved[k].encode("utf-8")
                 if not messagebox.askyesno("读取草稿","用草稿替换表单内容？",default="no",parent=app):return
                 for k,b in widgets.items():
                     b.delete("1.0","end"); b.insert("1.0",saved[k])
-                baseline=saved
+                local_role.set(saved.get("local_role",False))
+                baseline=values()
             else:
                 check_worker(actor,normalize(data)["worker"])
                 preview=tk.Toplevel(app)
@@ -248,7 +262,9 @@ def build_window(app,var,*,on_locate=None):
                 scroll.grid(row=0,column=3,sticky="ns")
                 text.configure(yscrollcommand=scroll.set)
                 preview.minsize(440,240)
-                text.insert("1.0","验收人 "+actor+"\n范围 v1 · deliverables\n生成待交接记录，不自动派发。\n\n"+
+                mode=("允许本机角色提交文本。角色名由提交者填写，系统不验证其身份。请单独核实来源并验收。"
+                      if data.get("local_role") else "本机角色提交已关闭。由已接入的工作流提交交付。")
+                text.insert("1.0","验收人 "+actor+"\n范围 v1 · deliverables\n生成待交接记录，不自动派发。\n"+mode+"\n\n"+
                             "\n\n".join(label+"\n"+data[k].strip() for k,label in FIELDS.items()))
                 text.configure(state="disabled")
                 def confirm():

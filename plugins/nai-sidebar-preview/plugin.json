@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "nai-sidebar-preview",
-  "version": "0.4.56",
+  "version": "1.0.0",
   "description": "Read-only local prototype for the NaiConsoles global sidebar entry. Reads local task status and report counts.",
   "extensions": {
     "com.openai": {

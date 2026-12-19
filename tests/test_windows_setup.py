@@ -11,6 +11,34 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 import windows_setup as setup
 
 
+class MigrationRenameTests(unittest.TestCase):
+    def test_probe_lock_and_destination_race(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            src,dst=base/"app",base/"新工作库"
+            src.mkdir()
+            busy=PermissionError("busy")
+            busy.winerror=5
+            rename=Path.rename
+            attempts=[]
+            def transient(path,target):
+                attempts.append(path)
+                if len(attempts)==1:
+                    raise busy
+                return rename(path,target)
+            with patch.object(Path,"rename",transient),patch.object(setup.time,"sleep") as delay:
+                setup.move_program_file(src,dst,migrating=True)
+                delay.assert_called_once()
+            self.assertTrue(dst.is_dir())
+            src.mkdir()
+            (dst/"keep").write_bytes(b"existing")
+            with patch.object(Path,"rename",side_effect=busy),patch.object(setup.time,"sleep") as delay:
+                with self.assertRaises(PermissionError):
+                    setup.move_program_file(src,dst,migrating=True)
+                delay.assert_not_called()
+            self.assertEqual((dst/"keep").read_bytes(),b"existing")
+
+
 class InstallTests(unittest.TestCase):
     def setUp(self):
         sandbox=tempfile.TemporaryDirectory()

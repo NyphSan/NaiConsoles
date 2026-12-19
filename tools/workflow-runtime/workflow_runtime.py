@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import json
 import os
@@ -342,65 +342,77 @@ class Workflow:
                        package_generation: int, artifact_path: str, content: str,
                        *, allowed_paths: set[str] | None = None) -> dict[str, Any]:
         """Atomically authorize and create one bounded file while holding the workflow write transaction."""
-        relative = self._entry_path(artifact_path, "artifact_path")
-        if not isinstance(content, str) or len(content.encode("utf-8")) > 1_048_576:
-            raise ContractError("artifact content must be text of at most 1 MiB")
-        db = self._tx()
-        created: Path | None = None
+        with self._artifact_transaction() as (db, rollback):
+            return self._write_artifact(db, rollback, task_id, actor, token, scope_version,
+                                        package_generation, artifact_path, content, allowed_paths=allowed_paths)
+
+    @contextmanager
+    def _artifact_transaction(self):
+        # Keep compensation live through the result handoff and the SQLite commit.
+        with closing(self._tx()) as db, ExitStack() as rollback:
+            yield db, rollback
+            db.commit()
+            rollback.pop_all()
+
+    @staticmethod
+    def _remove_created_artifact(target: Path, created: os.stat_result) -> None:
         try:
-            row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-            if row is None:
-                raise ContractError("unknown task_id")
-            if row["scope_version"] != scope_version or row["package_generation"] != package_generation:
-                raise WorkflowError("artifact write is stale for current scope or generation")
-            owned = self._owned(db, task_id, actor, token, time.time())
-            authorization = self._authorization_result(db, owned, "write", actor, token, time.time())
-            if not authorization["allowed"]:
-                raise WorkflowError(authorization["reason"])
-            payload = _json(row["payload"], "task payload")
-            spec = payload.get("package_spec") or {}
-            bounds = spec.get("write_bounds", []) if isinstance(spec, dict) else []
-            normalized_bounds = [self._entry_path(bound, "write_bound") for bound in bounds
-                                 if isinstance(bound, str) and bound.strip()]
-            if not any(relative == bound or relative.startswith(bound.rstrip("/") + "/")
-                       for bound in normalized_bounds):
-                raise ContractError("artifact is outside package write_bounds")
-            if allowed_paths is not None and relative not in allowed_paths:
-                raise ContractError("artifact is outside controlled execution allowlist")
-            root = self._reject_reparse(Path(row["artifact_root"]))
-            root = root.resolve(strict=True)
-            target = root.joinpath(*PurePosixPath(relative).parts)
-            self._reject_reparse(target, allow_missing_leaf=True)
-            target.parent.resolve(strict=True).relative_to(root)
-            if target.exists():
-                raise ContractError("artifact overwrite refused")
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-            descriptor = os.open(target, flags, 0o600)
-            created = target
-            data = content.encode("utf-8")
-            with os.fdopen(descriptor, "wb", closefd=True) as stream:
+            if os.path.samestat(created, target.lstat()):
+                target.unlink()
+        except FileNotFoundError:
+            pass
+
+    def _write_artifact(self, db: sqlite3.Connection, rollback: ExitStack, task_id: str,
+                        actor: str, token: str, scope_version: str, package_generation: int,
+                        artifact_path: str, content: str, *,
+                        allowed_paths: set[str] | None = None) -> dict[str, Any]:
+        relative = self._entry_path(artifact_path, "artifact_path")
+        data = content.encode("utf-8") if isinstance(content, str) else None
+        if data is None or len(data) > 1_048_576:
+            raise ContractError("artifact content must be text of at most 1 MiB")
+        row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        if row is None:
+            raise ContractError("unknown task_id")
+        if row["scope_version"] != scope_version or row["package_generation"] != package_generation:
+            raise WorkflowError("artifact write is stale for current scope or generation")
+        owned = self._owned(db, task_id, actor, token, time.time())
+        authorization = self._authorization_result(db, owned, "write", actor, token, time.time())
+        if not authorization["allowed"]:
+            raise WorkflowError(authorization["reason"])
+        payload = _json(row["payload"], "task payload")
+        spec = payload.get("package_spec") or {}
+        bounds = spec.get("write_bounds", []) if isinstance(spec, dict) else []
+        normalized_bounds = [self._entry_path(bound, "write_bound") for bound in bounds
+                             if isinstance(bound, str) and bound.strip()]
+        if not any(relative == bound or relative.startswith(bound.rstrip("/") + "/")
+                   for bound in normalized_bounds):
+            raise ContractError("artifact is outside package write_bounds")
+        if allowed_paths is not None and relative not in allowed_paths:
+            raise ContractError("artifact is outside controlled execution allowlist")
+        root = self._reject_reparse(Path(row["artifact_root"])).resolve(strict=True)
+        target = root.joinpath(*PurePosixPath(relative).parts)
+        self._reject_reparse(target, allow_missing_leaf=True)
+        target.parent.resolve(strict=True).relative_to(root)
+        if target.exists():
+            raise ContractError("artifact overwrite refused")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        descriptor = os.open(target, flags, 0o600)
+        try:
+            rollback.callback(self._remove_created_artifact, target, os.fstat(descriptor))
+            with os.fdopen(descriptor, "wb", closefd=False) as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            digest = hashlib.sha256(data).hexdigest()
-            event_id = self._append_event(db, task_id, package_generation, "artifact_write", actor,
-                                          {"scope_version": scope_version, "path": relative,
-                                           "size": len(data), "sha256": digest}, time.time())
-            db.commit()
-            return {"task_id": task_id, "path": relative, "size": len(data),
-                    "sha256": digest, "event_id": event_id}
-        except Exception:
-            db.rollback()
-            if created is not None:
-                try:
-                    created.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            raise
         finally:
-            db.close()
+            os.close(descriptor)
+        digest = hashlib.sha256(data).hexdigest()
+        event_id = self._append_event(db, task_id, package_generation, "artifact_write", actor,
+                                      {"scope_version": scope_version, "path": relative,
+                                       "size": len(data), "sha256": digest}, time.time())
+        return {"task_id": task_id, "path": relative, "size": len(data),
+                "sha256": digest, "event_id": event_id}
 
     def original_entry_readback(self, task_id: str, actor: str, scope_version: str,
                                 package_generation: int, evidence_type: str,
@@ -857,13 +869,7 @@ class Workflow:
                 db.commit()
                 return {"claimed": False, "reason": "no_ready_task_for_worker" if task_id is None
                         else "no_ready_task_for_worker_and_task_id", **({"task_id": task_id} if task_id is not None else {})}
-            token = secrets.token_urlsafe(32)
-            until = now + lease_seconds
-            db.execute("UPDATE tasks SET status='claimed',claim_token=?,lease_until=?,claim_generation=claim_generation+1,updated_at=? WHERE task_id=?",
-                       (token, until, now, row["task_id"]))
-            self._append_event(db, row["task_id"], row["package_generation"], "claimed", actor,
-                               {"claim_generation": row["claim_generation"] + 1, "lease_until": until}, now)
-            event_id = self._latest_event_id(db, row["task_id"], "claimed")
+            token, until, event_id = self._record_claim(db, row, actor, lease_seconds, now)
             db.commit()
             return {"claimed": True, "task_id": row["task_id"], "scope_version": row["scope_version"],
                     "claim_token": token, "lease_until": until, "generation": row["claim_generation"] + 1,
@@ -874,6 +880,16 @@ class Workflow:
             raise
         finally:
             db.close()
+
+    def _record_claim(self, db: sqlite3.Connection, row: sqlite3.Row, actor: str,
+                      lease_seconds: int, now: float) -> tuple[str, float, str]:
+        token = secrets.token_urlsafe(32)
+        until = now + lease_seconds
+        db.execute("UPDATE tasks SET status='claimed',claim_token=?,lease_until=?,claim_generation=claim_generation+1,updated_at=? WHERE task_id=?",
+                   (token, until, now, row["task_id"]))
+        event_id = self._append_event(db, row["task_id"], row["package_generation"], "claimed", actor,
+                                      {"claim_generation": row["claim_generation"] + 1, "lease_until": until}, now)
+        return token, until, event_id
 
     def _owned(self, db: sqlite3.Connection, task_id: str, actor: str, token: str, now: float) -> sqlite3.Row:
         row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
@@ -887,28 +903,23 @@ class Workflow:
         return row
 
     def start(self, task_id: str, actor: str, token: str) -> dict[str, Any]:
-        db = self._tx()
+        with closing(self._tx()) as db, db:
+            return self._start(db, task_id, actor, token)
+
+    def _start(self, db: sqlite3.Connection, task_id: str, actor: str, token: str) -> dict[str, Any]:
         now = time.time()
-        try:
-            row = self._owned(db, task_id, actor, token, now)
-            auth = self._authorization_result(db, row, "start", actor, token, now)
-            if not auth["allowed"]:
-                raise WorkflowError(auth["reason"])
-            if row["status"] == "running":
-                event_id = self._latest_event_id(db, task_id, "started")
-                db.commit()
-                return {"task_id": task_id, "status": "running", "idempotent": True, "event_id": event_id}
-            if row["status"] != "claimed":
-                raise WorkflowError(f"cannot start from status {row['status']}")
-            db.execute("UPDATE tasks SET status='running',updated_at=? WHERE task_id=?", (now, task_id))
-            event_id = self._append_event(db, task_id, row["package_generation"], "started", actor, {}, now)
-            db.commit()
-            return {"task_id": task_id, "status": "running", "idempotent": False, "event_id": event_id}
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+        row = self._owned(db, task_id, actor, token, now)
+        auth = self._authorization_result(db, row, "start", actor, token, now)
+        if not auth["allowed"]:
+            raise WorkflowError(auth["reason"])
+        if row["status"] == "running":
+            event_id = self._latest_event_id(db, task_id, "started")
+            return {"task_id": task_id, "status": "running", "idempotent": True, "event_id": event_id}
+        if row["status"] != "claimed":
+            raise WorkflowError(f"cannot start from status {row['status']}")
+        db.execute("UPDATE tasks SET status='running',updated_at=? WHERE task_id=?", (now, task_id))
+        event_id = self._append_event(db, task_id, row["package_generation"], "started", actor, {}, now)
+        return {"task_id": task_id, "status": "running", "idempotent": False, "event_id": event_id}
 
     @staticmethod
     def _required_text(value: Any, label: str, limit: int = 4000) -> str:
@@ -1146,53 +1157,94 @@ class Workflow:
     def result(self, task_id: str, actor: str, token: str, value: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(value, dict):
             raise ContractError("result must be a JSON object")
-        db = self._tx()
+        with closing(self._tx()) as db, db:
+            return self._record_result(db, task_id, actor, token, value)
+
+    def _record_result(self, db: sqlite3.Connection, task_id: str, actor: str, token: str,
+                       value: dict[str, Any]) -> dict[str, Any]:
         now = time.time()
-        try:
+        row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        if row is None:
+            raise ContractError("unknown task_id")
+        if row["status"] == "result":
+            if row["worker"] != actor:
+                raise ContractError("only the assigned worker may retry a result")
+            if row["claim_token"] != token:
+                raise WorkflowError("claim token is invalid or superseded")
+        else:
+            row = self._owned(db, task_id, actor, token, now)
+            if row["status"] != "running":
+                raise WorkflowError(f"cannot submit result from status {row['status']}")
+            auth = self._authorization_result(db, row, "report", actor, token, now)
+            if not auth["allowed"]:
+                raise WorkflowError(auth["reason"])
+        if value.get("scope_version") != row["scope_version"]:
+            raise ContractError("result scope_version does not match the claimed package version")
+        clean = self._result_value(row["artifact_root"], value)
+        encoded = canonical(clean)
+        # Same-token retry is idempotent only for byte-equivalent normalized result.
+        if row["status"] == "result":
+            if row["result"] == encoded:
+                event_id = self._latest_event_id(db, task_id, "result")
+                return {"task_id": task_id, "status": "result", "idempotent": True,
+                        "result": clean, "event_id": event_id, "handoff": None}
+            raise ContractError("a different result is already recorded")
+        db.execute("UPDATE tasks SET status='result',result=?,updated_at=? WHERE task_id=?", (encoded, now, task_id))
+        event_id = self._append_event(db, task_id, row["package_generation"], "result", actor,
+                                      {"scope_version": row["scope_version"], "result": clean}, now)
+        message = self._package_handoff_payload(row)
+        message["result"] = clean
+        handoff = self._create_handoff(db, event_id=event_id, task_id=task_id,
+                                       generation=row["package_generation"], scope_version=row["scope_version"],
+                                       recipient=row["acceptor"], kind="result",
+                                       payload=message, now=now)
+        return {"task_id": task_id, "status": "result", "idempotent": False,
+                "result": clean, "event_id": event_id, "handoff": handoff}
+
+    def submit_local_text(self, task_id: str, actor: str, scope_version: str, package_generation: int,
+                          artifact_path: str, content: str, *,
+                          submission_guard: Callable[[sqlite3.Connection, sqlite3.Row], bool | None]) -> dict[str, Any]:
+        """Trusted desktop only. The declared role is not an authenticated worker identity.
+
+        The caller must check its project, original package and explicit opt-in on the locked row,
+        raising or returning False on refusal. The claim stays internal and acceptance remains separate.
+        """
+        if not callable(submission_guard):
+            raise ContractError("a local submission guard is required")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ContractError("task_id must be a non-empty string")
+        if type(package_generation) is not int or package_generation < 1:
+            raise ContractError("package_generation must be a positive integer")
+        if not isinstance(content, str) or not content.strip():
+            raise ContractError("local artifact content must be non-empty text")
+        with self._artifact_transaction() as (db, rollback):
             row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
             if row is None:
                 raise ContractError("unknown task_id")
-            if row["status"] == "result":
-                if row["worker"] != actor:
-                    raise ContractError("only the assigned worker may retry a result")
-                if row["claim_token"] != token:
-                    raise WorkflowError("claim token is invalid or superseded")
-            else:
-                row = self._owned(db, task_id, actor, token, now)
-                if row["status"] != "running":
-                    raise WorkflowError(f"cannot submit result from status {row['status']}")
-                auth = self._authorization_result(db, row, "report", actor, token, now)
-                if not auth["allowed"]:
-                    raise WorkflowError(auth["reason"])
-            if value.get("scope_version") != row["scope_version"]:
-                raise ContractError("result scope_version does not match the claimed package version")
-            clean = self._result_value(row["artifact_root"], value)
-            encoded = canonical(clean)
-            # Same-token retry is idempotent only for byte-equivalent normalized result.
-            if row["status"] == "result":
-                if row["result"] == encoded:
-                    event_id = self._latest_event_id(db, task_id, "result")
-                    db.commit()
-                    return {"task_id": task_id, "status": "result", "idempotent": True,
-                            "result": clean, "event_id": event_id, "handoff": None}
-                raise ContractError("a different result is already recorded")
-            db.execute("UPDATE tasks SET status='result',result=?,updated_at=? WHERE task_id=?", (encoded, now, task_id))
-            event_id = self._append_event(db, task_id, row["package_generation"], "result", actor,
-                                          {"scope_version": row["scope_version"], "result": clean}, now)
-            message = self._package_handoff_payload(row)
-            message["result"] = clean
-            handoff = self._create_handoff(db, event_id=event_id, task_id=task_id,
-                                           generation=row["package_generation"], scope_version=row["scope_version"],
-                                           recipient=row["acceptor"], kind="result",
-                                           payload=message, now=now)
-            db.commit()
-            return {"task_id": task_id, "status": "result", "idempotent": False,
-                    "result": clean, "event_id": event_id, "handoff": handoff}
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+            if submission_guard(db, row) is False:
+                raise WorkflowError("local submission guard refused")
+            if not db.in_transaction:
+                raise WorkflowError("local submission guard ended the transaction")
+            if row["scope_version"] != scope_version or row["package_generation"] != package_generation:
+                raise WorkflowError("local submission is stale for current scope or generation")
+            if actor != row["worker"] or self.same_identity(actor, row["acceptor"]):
+                raise ContractError("local submission requires a worker distinct from the acceptor")
+            now = time.time()
+            auth = self._authorization_result(db, row, "claim", actor, None, now)
+            if not auth["allowed"]:
+                raise WorkflowError(auth["reason"])
+            token, _, _ = self._record_claim(db, row, actor, 900, now)
+            self._start(db, task_id, actor, token)
+            written = self._write_artifact(db, rollback, task_id, actor, token, scope_version,
+                                           package_generation, artifact_path, content)
+            receipt = self._record_result(db, task_id, actor, token, {
+                "scope_version": scope_version, "submission_mode": "local_role",
+                "summary": "本机角色提交文本（身份自报）", "artifacts": [{"path": artifact_path}],
+            })
+            recorded = receipt["result"]["artifacts"][0]
+            if recorded["sha256"] != written["sha256"] or recorded["size"] != written["size"]:
+                raise WorkflowError("artifact changed during local submission")
+            return receipt
 
     def accept(self, task_id: str, actor: str, decision: str, *, review_guard=None, criterion_checks=None) -> dict[str, Any]:
         if not isinstance(decision, str) or not decision.strip():

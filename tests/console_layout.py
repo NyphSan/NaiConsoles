@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as folder:
     temp=Path(folder)
     for mode,width,height in [("project",320,800),("medium",768,800),("threshold",601,800),("split",480,800),("warning",320,800),("long",320,800),("wide",1200,800),("desktop",1200,800),("embedded",360,800),("board",1200,800),("system",1200,900),("compact",320,800),("detail",320,800),
                               ("roles",360,800),("empty",360,800),("offline",360,800),
-                              ("degraded",360,800),("list",360,800)]:
+                              ("degraded",360,800),("list",360,800),("plugins",320,800)]:
         page=temp/"layout.html"
         payload=json.dumps(data,ensure_ascii=False)
         markup_source=source
@@ -67,6 +67,9 @@ with tempfile.TemporaryDirectory() as folder:
             payload=json.dumps(dict(data,projects={label:4},focus=items,tasks=items),ensure_ascii=False)
             markup_source=source.replace("</html>","<script>setTimeout(()=>{el('project').selectedIndex=1;el('project').onchange()},500)</script></html>")
         if width<=768:
+            if mode=="plugins":
+                markup_source=source.replace("</html>","""<script>setTimeout(()=>
+                    document.querySelector('nav [data-page="plugins"]').click(),500)</script></html>""")
             if mode in ("roles","list"):
                 markup_source=source.replace("</html>",f"<script>setTimeout(()=>navigate('{mode}'),500)</script></html>")
             if mode=="offline":
@@ -76,6 +79,13 @@ with tempfile.TemporaryDirectory() as folder:
 <script>let requests=0;
 addEventListener('message',e=>{
 const m=e.data;if(!m.id)return;
+if(m.method==="ui/open-link"){document.body.dataset.opened=m.params.url;return}
+if(m.method==="tools/call" && m.params.arguments?.plugin==="art-review"){
+  const row={title:"建筑设计 · 立面方案",id:"facade-v2",available:8,total:9,accepted:4,passed:2};
+  const art_review={state:"online",collections:[row]};
+  e.source.postMessage({jsonrpc:"2.0",id:m.id,result:{structuredContent:{art_review}}},"*");
+  return;
+}
 if(m.method==='tools/call' && ++requests===2 && %s){
   e.source.postMessage({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:'private-error-marker'}},'*');
   return;
@@ -91,6 +101,14 @@ e.source.postMessage({jsonrpc:'2.0',id:m.id,result:{structuredContent:%s}},'*')
                 markup=markup.replace("</html>","<script>el('theme').click()</script></html>")
             if mode=="system":
                 markup=markup.replace("</html>","<script>navigate('system');el('system').querySelector('details').open=true</script></html>")
+        if mode=="plugins":
+            markup+="""<script>setTimeout(()=>{
+              const d=document.querySelector("iframe").contentDocument;
+              if(d.getElementById("plugins").hidden ||
+                 !d.getElementById("artGuide").innerText.includes("含历史版本") ||
+                 [...d.querySelectorAll("#artSets strong")].map(e=>e.innerText).join(",")!=="8 / 9,4,2")return;
+              d.querySelector("#artSets button").click();
+            },1200)</script>"""
         if mode=="warning":
             markup+="""<script>setTimeout(()=>{
               const doc=document.querySelector("iframe").contentDocument;
@@ -140,7 +158,8 @@ e.source.postMessage({jsonrpc:'2.0',id:m.id,result:{structuredContent:%s}},'*')
                 const buttons=[...d.querySelectorAll("body>header button"),d.getElementById("refresh")];
                 const boxes=buttons.map(b=>b.getBoundingClientRect());
                 let error="";
-                if(buttons.length!==7 || !d.querySelector("nav [aria-current=page]") ||
+                if(buttons.length!==8 || !d.querySelector('nav [data-page="plugins"]') ||
+                   !d.querySelector("nav [aria-current=page]") ||
                    !d.getElementById("heroTitle").innerText.includes("CITY-024"))error="load";
                 if(d.documentElement.scrollWidth>d.documentElement.clientWidth)error="overflow";
                 boxes.forEach((b,i)=>{
@@ -177,6 +196,8 @@ e.source.postMessage({jsonrpc:'2.0',id:m.id,result:{structuredContent:%s}},'*')
                 raise AssertionError("Layout or state failed: "+mode)
             if mode=="warning":
                 assert b'data-warning="passed"' in result.stdout
+            if mode=="plugins":
+                assert b'data-opened="http://127.0.0.1:4317/?collection=facade-v2"' in result.stdout
         if mode=="wide":
             probe='''<script>setTimeout(()=>{
               const ids=['CITY-024-ALPHA-RELEASE-0001','CITY-024-BRAVO-RELEASE-0001','CITY-024-CHARLIE-RELEASE-0002'];
@@ -205,7 +226,7 @@ groups = [
     ("工作台", [("desktop","桌面概览"),("medium","中等宽度"),("threshold","双栏起点"),
                ("split","分屏"),("embedded","窄侧栏"),("empty","首次使用")]),
     ("任务与岗位", [("board","深色看板"),("compact","单列看板"),("list","任务查询"),
-                  ("detail","任务详情"),("roles","岗位关联"),("system","系统诊断")]),
+                  ("detail","任务详情"),("roles","岗位关联"),("plugins","美术审核插件"),("system","系统诊断")]),
     ("异常与长文本", [("warning","授权异常"),("offline","宿主读取失败"),("degraded","岗位报告不可用"),
                     ("project","长项目名"),("long","长任务编号"),("wide","桌面长编号")])
 ]
@@ -218,7 +239,7 @@ a{color:#006a62;margin-right:18px}h2{margin:48px 0 12px;border-top:1px solid;pad
 section{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
 figure{margin:0;max-width:100%}figcaption{display:flex;justify-content:space-between;padding:8px 0}
 img{display:block;max-width:100%;height:auto;outline:1px solid #ddd}small{color:#565e62}</style>
-<h1>奈主控台 · """+version+"""</h1><p>Windows 界面复核 · 18 个视图 · Chrome 模拟宿主与独立页面 · 合成数据</p>
+<h1>奈主控台 · """+version+"""</h1><p>Windows 界面复核 · 19 个视图 · Chrome 模拟宿主与独立页面 · 合成数据</p>
 <p>截图只展示首屏。实际登录客户端、系统缩放和操作手感需另行验收。</p>"""]
 for i,(title,_) in enumerate(groups):
     parts.append(f'<a href="#g{i}">{title}</a>')

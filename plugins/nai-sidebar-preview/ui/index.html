@@ -38,7 +38,7 @@ h1,h2,#heroTitle{font-family:var(--font-sans);font-weight:600}
 }
 @media(max-width:600px){body>header{padding-bottom:8px}}
 @media(max-width:900px){
- body>header nav{display:grid;grid-template-columns:1.15fr repeat(3,1fr);width:100%}
+ body>header nav{display:grid;grid-template-columns:1.15fr repeat(4,1fr);width:100%}
  body>header nav button{padding:7px 0}
 }
 </style>
@@ -408,12 +408,24 @@ h1,h2,#heroTitle{font-family:var(--font-sans);font-weight:600}
 }
 @media(max-width:600px){body>header{padding-bottom:8px}}
 @media(max-width:900px){
- body>header nav{display:grid;grid-template-columns:1.15fr repeat(3,1fr);width:100%}
+ body>header nav{display:grid;grid-template-columns:1.15fr repeat(4,1fr);width:100%}
  body>header nav button{padding:7px 0}
 }
+#artSets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px;margin:18px 0}
+#artSets section{padding:18px;display:flex;flex-direction:column;gap:16px;border:1px solid var(--line);min-width:0}
+#artSets h3{margin:0;overflow-wrap:anywhere;line-height:1.5;font-size:17px}
+#artSets button{align-self:flex-start}
+#artSets .tallies{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:auto}
+#artSets .tallies span{font-size:12px;overflow-wrap:anywhere}
+#artSets .tallies strong{display:block;font-size:22px;font-weight:500;margin-bottom:4px}
+#artState{color:var(--signal);font-size:13px}
+#artURL{width:100%;margin:8px 0}
+#artGuide{line-height:1.7;font-size:14px}
+@media(max-width:1050px){body>header nav button{padding-inline:9px}}
+@media(max-width:600px){body>header nav button{padding-inline:0}#artSets section{padding:14px}}
 </style>
 <aside aria-hidden="true">奈<span>NAI CONSOLES</span></aside>
-<header><h1>奈主控台</h1><nav aria-label="主导航"><button data-page="home">工作台</button><button data-page="list">任务</button><button data-page="roles">岗位</button><button data-page="system">系统</button></nav>
+<header><h1>奈主控台</h1><nav aria-label="主导航"><button data-page="home">工作台</button><button data-page="list">任务</button><button data-page="roles">岗位</button><button data-page="plugins">插件</button><button data-page="system">系统</button></nav>
 <button id="theme" aria-label="切换昼夜主题">昼 / 夜</button><button id="actions">本机管理 ↗</button></header>
 <main><div class="line"><select id="project" aria-label="任务项目"><option value="">全部项目</option></select>
 <span id="status" role="status">正在连接本机服务…</span><button id="refresh">刷新</button></div>
@@ -425,6 +437,13 @@ h1,h2,#heroTitle{font-family:var(--font-sans);font-weight:600}
 <div id="cards" hidden><p id="pageScope"></p><small id="moveStatus" role="status"></small><div id="laneSwitch" role="group" aria-label="切换本页状态列"></div><section hidden id="uncertain"></section><div id="lanes" tabindex="0" aria-label="按状态分组的本页任务"></div></div>
 <div class="line"><button id="prev" disabled>上一页</button><small id="range" role="status"></small><button id="next" disabled>下一页</button></div>
 </div><div id="roles" hidden><h2>岗位报告</h2><p>全局报告 · 不随任务项目筛选，未报告不代表离线。</p><div id="reports"></div></div>
+<div id="plugins" hidden>
+<div class="line"><h2>美术审核</h2><span id="artState" role="status">待连接</span></div>
+<p id="artGuide">按集合打开原审核台。主美审核与最终确认分开记录。</p>
+<div id="artSets"></div>
+<div id="artJump" hidden><div class="line"><button class="ink" id="artHome">打开审核台 ↗</button><small>若宿主未打开，请复制下方地址</small></div>
+<input id="artURL" aria-label="本机审核地址" readonly></div>
+</div>
 <div id="system" hidden><h2>系统诊断</h2><section id="diagnostics"></section>
 <details><summary>分享脱敏诊断</summary>
 <small>只复制下方文字。排除任务、项目、账户、路径和错误原文。</small>
@@ -575,13 +594,83 @@ function displayTask(data){
  el('older').hidden=!t.before;
  el('older').onclick=()=>showDetail(t.task_id,t.before)
 }
+const artCalls=new Map(),artBase='http://127.0.0.1:4317/';
+let artGeneration=0;
+function stopArt(){
+ artGeneration++;
+ for(const resolve of artCalls.values())resolve(null);
+ artCalls.clear()
+}
+function openArt(key=''){
+ if(key&&!/^[a-zA-Z0-9_-]{1,128}$/.test(key))return;
+ const url=artBase+(key?'?collection='+encodeURIComponent(key):'');
+ el('artURL').value=url;
+ if(embedded)send('ui/open-link',{url},'open-art-'+artGeneration);
+ else window.open(url,'_blank','noopener,noreferrer')
+}
+el('artHome').onclick=()=>openArt();
+el('artURL').onclick=()=>el('artURL').select();
+async function artRequest(id){
+ if(embedded)return new Promise(resolve=>{
+  const timeout=setTimeout(()=>{artCalls.delete(id);resolve(null)},4500);
+  artCalls.set(id,value=>{clearTimeout(timeout);resolve(value)});
+  send('tools/call',{name:'open_nai_console_preview',arguments:{plugin:'art-review'}},id)
+ });
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),4500);
+ try{
+  const response=await fetch('/api/console?plugin=art-review',{cache:'no-store',signal:controller.signal});
+  return response.ok?await response.json():null
+ }catch{return null}finally{clearTimeout(timeout)}
+}
+async function loadArt(){
+ stopArt();
+ const generation=artGeneration,status=el('artState'),guide=el('artGuide'),sets=el('artSets');
+ sets.replaceChildren();el('artJump').hidden=true;
+ status.textContent='读取中';guide.textContent='正在读取本机审核集合…';
+ let state;
+ const deadline=Date.now()+16500;
+ for(let i=0;i<17;i++){
+  if(generation!==artGeneration)return;
+  const data=await artRequest('art:'+generation+':'+i);
+  if(generation!==artGeneration)return;
+  state=data?.art_review;
+  if(state?.state!=='loading'||Date.now()>=deadline)break;
+  await new Promise(resolve=>setTimeout(resolve,1000))
+ }
+ if(generation!==artGeneration)return;
+ if(state===null){
+  status.textContent='未启用';
+  guide.textContent='打开本机管理 → 插件，勾选「启用本机美术审核插件」并保存，然后刷新。';return
+ }
+ if(state?.state!=='online'||!Array.isArray(state.collections)){
+  status.textContent=state?.state==='invalid'?'配置或响应异常':'未连接';
+  guide.textContent='请确认本机审核台正在运行并检查插件配置，然后刷新。此处不代为启动服务或提交意见。';return
+ }
+ const list=state.collections;
+ status.textContent=list.length+' 个集合 · '+dateOf(new Date());
+ guide.textContent='含历史版本。仅统计可用条目的 ACCEPT 和最终 Pass，同一张图可以同时计入两项。请在原审核台查看原图、来源及审核意见。';
+ for(const item of list){
+  if(!/^[a-zA-Z0-9_-]{1,128}$/.test(item.id)||typeof item.title!=='string')continue;
+  const card=document.createElement('section'),heading=document.createElement('h3');
+  heading.textContent=item.title;card.append(heading);
+  const counts=document.createElement('div');counts.className='tallies';
+  for(const [label,value] of [['可用 / 登记',item.available+' / '+item.total],['ACCEPT',item.accepted],['最终 Pass',item.passed]]){
+   const col=document.createElement('span'),n=document.createElement('strong');
+   n.textContent=value;col.append(n,label);counts.append(col)
+  }
+  const button=document.createElement('button');button.textContent='查看集合 ↗';
+  button.onclick=()=>openArt(item.id);card.append(counts,button);sets.append(card)
+ }
+ el('artJump').hidden=false;el('artURL').value=artBase
+}
 function navigate(page){
  for(const tab of document.querySelectorAll('[data-page]')){
   const active=tab.dataset.page===page;
   el(tab.dataset.page).hidden=!active;
   if(active)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current')
  }
- el('project').hidden=['roles','system'].includes(page)
+ el('project').hidden=['roles','system','plugins'].includes(page);
+ if(page==='plugins')loadArt();else stopArt()
 }
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
 el('actions').onclick=()=>navigate('system');
@@ -933,7 +1022,7 @@ async function refresh(){
  try{const r=await fetch('/api/console?'+new URLSearchParams(args),{cache:'no-store'});if(r.status===400){if(id===pending)render({error:'查询参数无效，请重置筛选'});return}if(!r.ok){if(id===pending)render({error:'服务返回错误（'+r.status+'），请重试'});return}const d=await r.json();if(id===pending)render(d)}
  catch{if(id===pending)render({error:'连接失败，请刷新。若已重启服务，请重新打开看板'})}
 }
-el('refresh').onclick=refresh;
+el('refresh').onclick=()=>el('plugins').hidden?refresh():loadArt();
 function draftValues(){
  return {q:el('q').value.trim(),status:el('state').value,worker:el('worker').value.trim()}
 }
@@ -959,11 +1048,16 @@ if(embedded){
  addEventListener('message',e=>{
  if(e.source!==parent||e.data?.jsonrpc!=='2.0')return;
  const m=e.data;
+ if(typeof m.id==='string'&&m.id.startsWith('art:')){
+  const handle=artCalls.get(m.id);
+  if(handle){artCalls.delete(m.id);handle(m.result?.structuredContent)}
+  return
+ }
  if(m.id==='init'&&m.result){send('ui/notifications/initialized',{});refresh()}
  else if(m.method==='ui/notifications/tool-result'&&m.params?.structuredContent&&!pending)render(m.params.structuredContent);
  else if(m.id===pending)render(m.result?.structuredContent||{error:'无法读取，请重新打开主控台'})
  });
  timer=setTimeout(()=>render({error:'桌面端未连接，请重新打开'}),6000);
- send('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'nai-sidebar-preview',version:'0.4.56'},appCapabilities:{}},'init')
+ send('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'nai-sidebar-preview',version:'1.0.0'},appCapabilities:{}},'init')
 }else{el('board').hidden=false;refresh()}
 </script></html>

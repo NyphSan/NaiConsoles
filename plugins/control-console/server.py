@@ -733,7 +733,7 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
             "instructions": "本机stdio适配器；actor为调用者断言而非认证；工作状态复用原SQLite。执行控制只启动当前显式授权指针绑定的独占消费者，idle不调用模型；无任意shell或业务恢复。"}}
         if isinstance(console,DesktopQueries):
             response["result"]["instructions"]="桌面只读查询。任务变更和报告导入请使用本机管理窗口。"
-            response["result"]["serverInfo"]={"name":"nai-desktop-queries","version":"0.4.56"}
+            response["result"]["serverInfo"]={"name":"nai-desktop-queries","version":"1.0.0"}
     elif method == "tools/list":
         response = {"jsonrpc": "2.0", "id": request_id, "result": {"tools": console.tools if isinstance(console,DesktopQueries) else TOOL_DEFS}}
     elif method == "tools/call" and isinstance(console,DesktopQueries):

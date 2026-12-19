@@ -32,7 +32,31 @@ def check_version(root):
             raise VersionMismatch("侧栏缓存与安装版本不同，请退出桌面端，在对应安装包中断开后重新连接")
 
 
-def settings():
+def sidebar_settings():
+    """Get only a port from this installation. Never execute receipt data."""
+    source = Path(__file__).absolute()
+    root = source.parents[2]
+    receipt = root/"var/desktop-link.json"
+    if (source != root/"plugins/nai-sidebar-preview/desktop.py" or source.resolve(strict=True) != source
+            or receipt.resolve(strict=True) != receipt or not receipt.is_file() or receipt.stat().st_nlink != 1):
+        raise ValueError("Invalid sidebar installation")
+    data = json.loads(receipt.read_bytes())
+    if (not isinstance(data,dict) or set(data) != {"home","market","sidebar_only","port"}
+            or data["sidebar_only"] is not True or type(data["port"]) is not int
+            or not 0 < data["port"] < 65536):
+        raise ValueError("Invalid sidebar receipt")
+    market = Path(data["market"])
+    if (market.parent != root/"var" or not re.fullmatch(r"desktop-market-[a-f0-9]{32}",market.name)
+            or market.resolve(strict=True) != market or not market.is_dir()):
+        raise ValueError("Invalid sidebar marketplace")
+    state = root/"var/workflow.sqlite3"
+    if not state.is_file():
+        raise ValueError("Missing installation database")
+    port = data["port"]
+    return root, state, f"http://127.0.0.1:{port}/api/progress"
+
+
+def control_settings():
     home = Path(os.getenv("CODEX_HOME") or Path.home()/".codex")
     with (home/"config.toml").open("rb") as file:
         config = tomllib.load(file)["mcp_servers"]["control_console"]
@@ -52,6 +76,11 @@ def settings():
         if Path(config.get("cwd","")).resolve()!=root or not config.get("cwd"):
             raise ValueError("Ambiguous relative database")
         state = root/state
+    return root, state, config["env"]["NAICONSOLES_BOARD_URL"]
+
+
+def settings():
+    root, state, endpoint = sidebar_settings() if "--sidebar-only" in sys.argv[1:] else control_settings()
     expected = root/"var/workflow.sqlite3"
     if state.resolve()!=expected or expected.resolve()!=expected:
         raise ValueError("Database does not belong to this installation")
@@ -60,7 +89,7 @@ def settings():
     host=root/"web-board/console_host.py"
     if host.resolve()!=host or not host.is_file():
         raise ValueError("Missing desktop host")
-    url = urlsplit(config["env"]["NAICONSOLES_BOARD_URL"])
+    url = urlsplit(endpoint)
     if not url.port or url.geturl()!=f"http://127.0.0.1:{url.port}/api/progress":
         raise ValueError("Invalid local endpoint")
     check_version(root)

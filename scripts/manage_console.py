@@ -253,6 +253,7 @@ def task_record(var,key,before=0,*,project=""):
         try:
             _,fields,spec,bound=review_task.verified_package(var,db,row,actor)
             detail.update(goal=spec["goal"],constraints=fields["constraints"],criteria=spec["acceptance"],
+                          local_role=fields.get("local_role") is True,
                           bound=bound,next_action=spec["next_action"],can_review=row["status"]=="result")
         except (OSError,ValueError,RuntimeError,KeyError,TypeError,review_task.ContractError):
             detail["notice"]="无法核实本机任务包，请核对原件、版本及来源"
@@ -301,6 +302,66 @@ def task_record(var,key,before=0,*,project=""):
             else:
                 detail["next_action"]="请先核对阻塞记录和依赖状态"
         return detail
+
+
+def show_delivery(parent,var,expected,done):
+    """A local role is a declaration on a trusted desktop, never an authenticated account."""
+    win=tk.Toplevel(parent,name="delivery")
+    win.title("本机文本交付 · "+expected["task"])
+    win.transient(parent)
+    ui=ttk.Frame(win,padding=16)
+    ui.pack(fill="both",expand=True)
+    ui.columnconfigure(0,weight=1)
+    ui.rowconfigure(4,weight=1)
+    title=ttk.Label(ui,text=f'{expected["task"]}  ·  {expected["scope"]}',
+                    font=("Microsoft YaHei UI",12,"bold"),wraplength=520)
+    title.grid(row=0,sticky="w")
+    notice=ttk.Label(ui,text="身份自报，仅限受信任的本机角色。提交后仍须由验收人核对。",wraplength=520)
+    notice.grid(row=1,sticky="w",pady=(4,12))
+    def wrap(event):
+        for field in (title,notice):field.configure(wraplength=max(240,event.width-56))
+    ui.bind("<Configure>",wrap)
+    line=ttk.Frame(ui)
+    line.grid(row=2,sticky="ew")
+    ttk.Label(line,text="负责人角色名").pack(side="left")
+    worker=ttk.Entry(line,name="worker")
+    worker.pack(side="left",fill="x",expand=True,padx=(10,0))
+    ttk.Label(ui,text="交付正文  ·  UTF-8 纯文本，最多 512 KiB").grid(row=3,sticky="w",pady=(12,4))
+    body=tk.Text(ui,name="content",width=68,height=14,wrap="word",undo=True,padx=8,pady=8)
+    body.grid(row=4,sticky="nsew")
+    scroll=ttk.Scrollbar(ui,command=body.yview)
+    scroll.grid(row=4,column=1,sticky="ns")
+    body.configure(yscrollcommand=scroll.set)
+    bar=ttk.Frame(ui)
+    bar.grid(row=5,sticky="ew",pady=(12,0))
+    def close(*_):
+        if not (worker.get() or body.get("1.0","end-1c")) or messagebox.askyesno(
+                "放弃交付？","关闭后将丢失尚未提交的正文。确认关闭？",default="no",parent=win):
+            win.destroy()
+    def send():
+        name=worker.get().strip()
+        text=body.get("1.0","end-1c")
+        try:
+            review_task.check_text_delivery(expected,name,text)
+            prompt=(f'{expected["task"]} · {expected["scope"]}\n负责人角色 {name}（身份自报）\n'
+                    f'{len(text.encode("utf-8"))} 字节 · {expected["bound"]}/submission.txt\n\n'
+                    '确认按当前正文提交？提交后需退回才能补交。')
+            if not messagebox.askyesno("确认提交交付",prompt,default="no",parent=win):return
+            event=review_task.deliver(var,expected,name,text)
+        except Exception as exc:
+            messagebox.showerror("请核对交付状态，未自动重试",str(exc),parent=win)
+            return
+        win.destroy()
+        done()
+        messagebox.showinfo("交付已回读","待验收 · "+expected["task"]+"\n事件 "+event,parent=parent)
+    ttk.Button(bar,text="提交交付",command=send).pack(side="right")
+    ttk.Button(bar,text="取消",command=close).pack(side="right",padx=8)
+    win.bind("<Escape>",close)
+    win.protocol("WM_DELETE_WINDOW",close)
+    win.minsize(max(440,line.winfo_reqwidth()+40),310)
+    win.grab_set()
+    worker.focus_set()
+    return win
 
 
 def show_manual(app):
@@ -402,6 +463,50 @@ def show_manual(app):
     return win
 
 
+def plugin_settings(app,var):
+    import json
+    import webbrowser
+    path=var/"config/art-review.json"
+    try:
+        if path.resolve()!=path or (path.exists() and (not path.is_file() or path.stat().st_nlink!=1 or path.stat().st_size>1024)):
+            raise ValueError
+        saved=path.read_bytes() if path.exists() else None
+        config=json.loads(saved) if saved is not None else {"enabled":False}
+        if not isinstance(config,dict) or set(config)!={"enabled"} or type(config["enabled"]) is not bool:
+            raise ValueError
+    except (OSError,ValueError):
+        messagebox.showerror("无法读取插件配置","请核对本机美术审核配置，原文件已保留。",parent=app)
+        return
+    win=tk.Toplevel(app,name="plugins")
+    win.title("主控台插件")
+    win.transient(app)
+    box=ttk.Frame(win,padding=18)
+    box.pack(fill="both",expand=True)
+    ttk.Label(box,text="美术审核",font=("Microsoft YaHei UI",14,"bold")).pack(anchor="w")
+    ttk.Label(box,wraplength=430,justify="left",text=(
+        "启用后，在侧栏或看板的「插件」页按需查看本机审核集合与数量。"
+        "原图、审核意见与最终决定留在原审核台。此处不会启动审核服务。")).pack(anchor="w",pady=10)
+    enabled=tk.BooleanVar(win,config["enabled"])
+    ttk.Checkbutton(box,name="art_review",text="启用本机美术审核插件",variable=enabled).pack(anchor="w")
+    bar=ttk.Frame(box)
+    bar.pack(fill="x",pady=(16,0))
+    def save():
+        try:
+            if path.resolve()!=path or (path.read_bytes() if path.exists() else None)!=saved:
+                raise ValueError("配置已变更，请重新打开")
+            new_task.save_json(path,{"enabled":enabled.get()})
+        except (OSError,ValueError) as exc:
+            messagebox.showerror("配置未保存",str(exc),parent=win)
+            return
+        win.destroy()
+    if config["enabled"]:
+        ttk.Button(bar,text="打开本机审核台",command=lambda:webbrowser.open("http://127.0.0.1:4317/")).pack(side="left")
+    ttk.Button(bar,text="保存",command=save).pack(side="right")
+    ttk.Button(bar,text="取消",command=win.destroy).pack(side="right",padx=6)
+    win.grab_set()
+    return win
+
+
 def build(app,var):
     app.title("奈主控台 · 本机管理")
     panel=ttk.Frame(app,padding=22)
@@ -409,7 +514,9 @@ def build(app,var):
     header=ttk.Frame(panel)
     header.pack(fill="x")
     ttk.Label(header,text="奈主控台    /    本机管理",font=("Microsoft YaHei UI",16,"bold")).pack(side="left")
+    ttk.Label(header,text="  "+console_host.HOST_VERSION+" 内测").pack(side="left")
     ttk.Button(header,text="使用手册  F1",command=lambda:show_manual(app)).pack(side="right")
+    ttk.Button(header,text="插件",command=lambda:plugin_settings(app,var)).pack(side="right",padx=6)
     app.bind("<F1>",lambda _:show_manual(app))
     note=tk.StringVar(master=app)
     ttk.Label(panel,textvariable=note,wraplength=590).pack(anchor="w",pady=12)
@@ -573,12 +680,14 @@ def build(app,var):
         body.pack(fill="both",expand=True)
         body.tag_configure("title",font=("Microsoft YaHei UI",11,"bold"),spacing1=8,spacing3=4)
         cursor=version=None
+        can_deliver=False
         def stamp(d):
             return (d["scope_version"],d["package_generation"],d["history_head"],d["status"],d["acceptor"],
-                    d.get("notice"),d.get("next_action"))
+                    d.get("notice"),d.get("next_action"),d.get("project"))
         def load(before=0):
-            nonlocal cursor,version
-            review.configure(state="disabled")
+            nonlocal cursor,version,can_deliver
+            can_deliver=False
+            review.configure(text="核对交付",state="disabled")
             older.configure(state="disabled")
             body.configure(state="normal")
             try:
@@ -596,6 +705,10 @@ def build(app,var):
                     if "notice" in d:
                         body.insert("end",d["notice"]+"\n")
                     else:
+                        if d.get("local_role"):
+                            body.insert("end","允许本机角色提交文本 · 身份自报，请独立核实来源。\n")
+                            if d["status"]=="submitted" and d["execution_enabled"]:
+                                body.insert("end","前置任务验收后，由负责人点击「提交文本」。\n")
                         if "acceptance_decision" in d:
                             body.insert("end","本轮验收意见\n","title")
                             body.insert("end",d["acceptance_decision"]+"\n")
@@ -615,7 +728,7 @@ def build(app,var):
                     for dep in d["dependency_states"]:
                         body.insert("end",dep["task_id"]+" · "+labels.get(dep.get("status"),"状态待核")+"\n")
                     body.insert("end","系统记录 · 最新在前\n","title")
-                events=dict(labels,result_rejected="退回交付",revised="修订任务",result="提交交付",
+                events=dict(labels,result_rejected="退回交付",revised="修订任务",result="提交交付",artifact_write="保存交付原件",
                             lease_expired="领取已过期",recovered="收回任务",snapshot_lease_invalidated="备份隔离旧领取记录",started="开始执行",pause="暂停领取",resume="恢复领取",cancel="撤销任务")
                 start=body.index("end-1c")
                 for e in d["history"]:
@@ -626,6 +739,9 @@ def build(app,var):
                 body.yview(start if before else "1.0")
                 if cursor:older.configure(state="normal")
                 if d["can_review"]:review.configure(state="normal")
+                if d.get("local_role") and d["status"]=="submitted" and d["execution_enabled"]:
+                    can_deliver=True
+                    review.configure(text="提交文本",state="normal")
             except Exception:
                 body.delete("1.0","end")
                 body.insert("end","任务记录已变化或无法读取，请刷新详情。")
@@ -646,7 +762,23 @@ def build(app,var):
         older.pack(side="left")
         ttk.Button(bar,text="刷新详情",command=load).pack(side="left")
         ttk.Button(bar,text="关闭",command=win.destroy).pack(side="right")
-        review=ttk.Button(bar,text="核对交付",command=inspect)
+        def deliver():
+            try:
+                snapshot=review_task.delivery_preview(var,key,project=selected_project)
+                if ((snapshot["scope"],snapshot["generation"],snapshot["seq"])!=version[:3]
+                        or snapshot["project"]!=version[-1]):
+                    raise ValueError("任务已变化，请刷新详情后重新核对")
+            except Exception as exc:
+                messagebox.showwarning("暂不能交付",str(exc),parent=win)
+                return
+            def done():
+                refresh()
+                load()
+            show_delivery(win,var,snapshot,done)
+        def primary():
+            if can_deliver:deliver()
+            else:inspect()
+        review=ttk.Button(bar,text="核对交付",command=primary)
         review.pack(side="right")
         win.bind("<Escape>",lambda _:win.destroy())
         load()

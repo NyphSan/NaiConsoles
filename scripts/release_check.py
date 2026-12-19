@@ -13,7 +13,7 @@ import windows_setup as setup
 
 BASELINE = "eb3994d09f0f8540a9ace6d43caf84b50f5a46fd8f3553066c093c7b7a1379b4"
 EXTRAS = {"使用说明.txt", "Install.cmd", "Uninstall.cmd", "Rollback.cmd", "Connect.cmd",
-          "Disconnect.cmd", "Migrate.cmd", "scripts/desktop_link.py"}
+          "Disconnect.cmd", "ConnectSidebar.cmd", "Migrate.cmd", "scripts/desktop_link.py"}
 VERSIONS = {
     "web-board/console_host.py": r'HOST_VERSION\s*=\s*"([^"]+)"',
     "plugins/nai-sidebar-preview/server.py": r'"nai-sidebar-preview",\s*"version":\s*"([^"]+)"',

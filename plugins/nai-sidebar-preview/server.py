@@ -10,6 +10,7 @@ UI_URI = "ui://nai-sidebar-preview/home"
 MIME = "text/html;profile=mcp-app"
 TOOL_NAME = "open_nai_console_preview"
 FIELDS = {k:{"type":"string","maxLength":160} for k in ("q","status","worker","task_id","project")}
+FIELDS["plugin"]={"type":"string","enum":["art-review"]}
 FIELDS.update(before={"type":"integer","minimum":0,"maximum":2**53-1},
               offset={"type":"integer","minimum":0,"maximum":10000000},
               limit={"type":"integer","minimum":1,"maximum":100})
@@ -20,7 +21,7 @@ def process(method, params):
         supported = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
         return {
             "protocolVersion": requested if requested in supported else "2025-11-25",
-            "serverInfo": {"name": "nai-sidebar-preview", "version": "0.4.56"},
+            "serverInfo": {"name": "nai-sidebar-preview", "version": "1.0.0"},
             "capabilities": {"tools": {}, "resources": {}},
         }
     if method == "ping":
@@ -42,6 +43,8 @@ def process(method, params):
         args = params.get("arguments", {})
         if params.get("name") != TOOL_NAME or not isinstance(args,dict) or args.keys()-FIELDS.keys():
             raise ValueError("Invalid task query")
+        if "plugin" in args and args!={"plugin":"art-review"}:
+            raise ValueError("Invalid plugin query")
         for key,value in args.items():
             rule = FIELDS[key]
             if rule["type"] == "integer":
