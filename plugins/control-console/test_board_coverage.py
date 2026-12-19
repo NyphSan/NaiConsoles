@@ -13,8 +13,11 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import uuid
 from contextlib import closing
+from unittest.mock import Mock
 
+from board_readback import BoardReadback
 from board_sync import BoardSync
 
 
@@ -90,6 +93,118 @@ class BoardCoverageTests(unittest.TestCase):
                            "acceptor": "owner-demo"} for task_id in task_ids],
             }],
         }), encoding="utf-8")
+
+    def _configure_roles(self, bindings):
+        self.bindings_path.write_text(json.dumps({"schema_version": 1, "bindings": bindings}),
+                                      encoding="utf-8")
+        roles = [{k: b[k] for k in ("role", "thread_id")} for b in bindings]
+        for path in self.root.rglob("roles.json"):
+            path.write_text(json.dumps(roles), encoding="utf-8")
+
+    @staticmethod
+    def _card(*ids, role="demo-role", thread="demo-thread"):
+        return {"role": role, "thread_id": thread, "report_id": "report-" + role,
+                "tasks": [{"id": key, "workflow_status": "submitted", "scope_version": "v1",
+                           "package_generation": 1, "title": "hidden-title", "body": "hidden-body"}
+                          for key in ids]}
+
+    def _overview(self, expected, cards=(), *, calls=1, offline=False):
+        payload = json.dumps({"schema_version": 1, "progress_cards": cards}).encode()
+        get = Mock(return_value=(200, {"content-type": "application/json"}, payload),
+                   side_effect=ConnectionError("hidden-error") if offline else None)
+        result = BoardReadback(get).overview(self.workflow, self.sync, list(expected))
+        self.assertEqual(get.call_count, calls)
+        self.assertEqual(result["status"], "ok" if set(expected.values()) == {"matched"} else "partial")
+        self.assertEqual([(row["task_id"], row["state"]) for row in result["items"]],
+                         list(expected.items()))
+        self.assertNotIn("hidden-", json.dumps(result))
+        return result
+
+    def test_reporting_thread_can_also_be_the_next_worker(self):
+        thread = str(uuid.UUID(int=1))
+        binding = self.sync.configured_bindings()[0]
+        binding["thread_id"] = thread
+        self._configure_roles([binding])
+        self.workflow.submit({"task_id": "task-d", "scope_version": "v1", "worker": "thread:" + thread,
+                              "acceptor": "owner-other", "dependencies": [],
+                              "artifact_root": str(self.root / "artifacts"), "package_ref": "demo-d"})
+        prior = self.bindings_path.read_bytes()
+        registered = self.workflow.list_board_bindings()
+        notice, = self.sync.sync_after_change(self.workflow, "task-d")
+        self.assertEqual(notice["binding_conflict"], "reporting_thread_has_other_acceptor")
+        self.assertEqual(self.bindings_path.read_bytes(), prior)
+        self.assertEqual(self.workflow.list_board_bindings(), registered)
+
+    def test_missing_binding_warns_of_existing_owner_without_changing_registration(self):
+        self.workflow.submit({"task_id": "task-d", "scope_version": "v1", "worker": "worker-demo",
+                              "acceptor": "owner-other", "dependencies": [],
+                              "artifact_root": str(self.root / "artifacts"), "package_ref": "demo-d"})
+        self.workflow.bind_board("demo-role", "demo-thread", ["task-a", "task-b"], "owner-demo")
+        before = self.workflow.list_board_bindings()
+        notice, = self.sync.sync_after_change(self.workflow, "task-d")
+        self.assertEqual(notice["state"], "board_binding_missing")
+        self.assertEqual(notice["binding_conflict"], "worker_has_other_acceptor")
+        same, = self.sync.sync_after_change(self.workflow, "task-c")
+        self.assertNotIn("binding_conflict", same)
+        self.assertEqual(self.workflow.list_board_bindings(), before)
+
+    def test_overview_cross_role_mixed_acceptors_does_not_enable_writes(self):
+        self.workflow.submit({"task_id": "task-d", "scope_version": "v1", "worker": "worker-demo",
+                              "acceptor": "owner-other", "dependencies": [],
+                              "artifact_root": str(self.root / "artifacts"), "package_ref": "demo-d"})
+        first = self.sync.configured_bindings()[0]
+        first["tasks"].append({"task_id": "task-d", "worker": "worker-demo", "acceptor": "owner-other"})
+        second = {"role": "other-role", "thread_id": "other-thread",
+                  "tasks": [dict(first["tasks"][0], task_id="task-c")]}
+        self._configure_roles([first, second])
+        before = self.workflow.list_board_bindings()
+        view = self._overview({"task-d": "matched", "task-c": "matched", "task-a": "matched"},
+                       [self._card("task-a", "task-b", "task-d", "hidden-row"),
+                        self._card("task-c", role="other-role", thread="other-thread")])
+        self.assertEqual([row["mixed_acceptors"] for row in view["items"]], [True, False, True])
+        writes = self.sync.sync_after_change(self.workflow, "task-d")
+        self.assertEqual([row["state"] for row in writes], ["mixed_acceptors"])
+        self.assertEqual(self.workflow.list_board_bindings(), before)
+
+    def test_overview_partial_requires_current_status_scope_and_generation(self):
+        expected = {"task-b": "missing", "task-a": "matched"}
+        self._overview(expected, [self._card("task-a"), self._card("task-b", thread="hidden-thread")])
+        for field, value in (("workflow_status", "running"), ("scope_version", "v0"),
+                             ("package_generation", 2)):
+            with self.subTest(field=field):
+                card = self._card("task-a", "task-b")
+                card["tasks"][1][field] = value
+                self._overview({**expected, "task-b": "stale"}, [card])
+                del card["tasks"][1][field]
+                self._overview({**expected, "task-b": "unverified"}, [card])
+
+    def test_overview_ambiguous_and_unbound_no_transport_without_valid_scope(self):
+        first = self.sync.configured_bindings()[0]
+        second = {"role": "other-role", "thread_id": "other-thread", "tasks": first["tasks"][:1]}
+        self._configure_roles([first, second])
+        expected = {"task-a": "ambiguous", "task-c": "unbound"}
+        self._overview(expected, calls=0)
+        self._overview({**expected, "task-b": "matched"},
+                       [self._card("task-a", "task-b", "task-c", "hidden-row")])
+
+    def test_overview_incomplete_binding_rejects_even_valid_sibling(self):
+        for field in ("worker", "acceptor"):
+            with self.subTest(field=field):
+                self._write_binding("demo-role", "demo-thread", ["task-a", "task-b"])
+                binding = self.sync.configured_bindings()[0]
+                binding["tasks"][1][field] = "wrong-identity"
+                self._configure_roles([binding])
+                self._overview({"task-a": "unbound"}, calls=0)
+
+    def test_overview_invalid_requests_and_offline(self):
+        get = Mock()
+        reader = BoardReadback(get)
+        for ids in (None, [], "task-a", [" "], [1], ["task-a", " task-a "],
+                    [f"task-{i}" for i in range(101)]):
+            with self.subTest(ids=ids):
+                self.assertEqual(reader.overview(self.workflow, self.sync, ids)["status"], "invalid_request")
+        get.assert_not_called()
+        self._overview({"task-a": "unavailable", "task-c": "unbound"}, offline=True)
 
     def _snapshot(self, report_id: str, role: str, thread_id: str,
                   task_ids: list[str]):

@@ -17,3 +17,11 @@
 工作流变更返回的 `board_sync.state="processed"` 只表示同步检查已处理；它不证明看板已收到更新。应检查 `board_sync.results[]` 中每个结果的 `state`。例如 `board_binding_missing` 表示变更任务不在显式绑定白名单中。可用时结果会附上当前任务的 scope、worker、acceptor，供原负责人核对；诊断不会自动绑定、发布或重写既有绑定。
 
 `pending_binding`、`mixed_acceptors` 或 `invalid_role_thread` 也需要按结果项处理，不应把外层 `processed` 当作成功投递。`actor`、worker、acceptor 都是工作流中的显式声明字段，不是登录身份认证；程序不会根据显示名称或自我描述推断岗位或改动绑定。缺少明确授权时保持绑定不变，由任务所有者决定后续处理。
+
+## 同时核对多个岗位
+
+在源代码模式的 MCP 调用 `workflow_board_overview`，例如传入 `{"task_ids":["demo-parent","demo-design","demo-build"]}`。Windows 安装版保持原有两个只读查询。新接口可一次指定 1 至 100 个互异的 ID。它逐组校验已配置的角色、线程、执行者及验收人，按请求顺序用同一次本机 HTTP 快照比对状态、范围版本与任务代次。没有有效范围时不请求看板。只返回所选项的核对状态和必要的工作流字段，不包含正文、人员身份、回执和其他任务。
+
+只有全部 `matched` 才返回 `ok`。出现 `partial` 时，按条目处理。缺少绑定或身份不符为 `unbound`，缺行是 `missing`，重复是 `ambiguous`，版本或状态落后是 `stale`，缺少核对字段的旧报告是 `unverified`，读取失败是 `unavailable`。匹配只说明这些字段一致，任务本身仍可能处于待执行或受阻状态。单岗位正文仍用 `workflow_board_readback`。
+
+若新执行线程原先汇报过其他验收人的任务，变更诊断会提示 reporting_thread_has_other_acceptor。执行者在其他组有不同验收人时提示 `worker_has_other_acceptor`。保留原登记，按独立授权范围处理发布。只读核对允许同一已配置角色下显式列明多个验收人，会标注 `mixed_acceptors`。合并写入仍被拒绝。请勿为了检查而把两套发布范围写进正在使用的自动发布绑定。

@@ -48,7 +48,7 @@ def _read_bindings(path: Path) -> list[dict[str, Any]]:
             raise BoardSyncError("board_role_invalid")
         if not isinstance(thread_id, str) or not thread_id.strip() or len(thread_id) > 128:
             raise BoardSyncError("board_thread_id_invalid")
-        key = (role, thread_id)
+        key = (role.strip(), thread_id.strip())
         if key in seen:
             raise BoardSyncError("board_binding_duplicate")
         seen.add(key)
@@ -63,9 +63,9 @@ def _read_bindings(path: Path) -> list[dict[str, Any]]:
             for field in ("task_id", "worker", "acceptor"):
                 if not isinstance(task[field], str) or not task[field].strip() or len(task[field]) > 256:
                     raise BoardSyncError(f"board_{field}_invalid")
-            if task["task_id"] in task_ids or task["worker"] == task["acceptor"]:
+            if task["task_id"].strip() in task_ids or task["worker"].strip() == task["acceptor"].strip():
                 raise BoardSyncError("board_task_duplicate_or_identity_invalid")
-            task_ids.add(task["task_id"])
+            task_ids.add(task["task_id"].strip())
             checked.append({k: task[k].strip() for k in ("task_id", "worker", "acceptor")})
         out.append({"role": role.strip(), "thread_id": thread_id.strip(), "tasks": checked})
     return out
@@ -170,6 +170,9 @@ def _board_task(row: dict[str, Any], bound_role: str = "", bound_thread_id: str 
         "actual_owner": owner_role or bound_role,
         **({"actual_owner_thread_id": owner_thread_id} if owner_thread_id else {}),
         "executor": worker,
+        "workflow_status": row.get("status"),
+        "scope_version": row.get("scope_version"),
+        "package_generation": row.get("package_generation"),
         "progress_at": _progress_timestamp(row.get("last_valid_action_at")),
         "execution_authorization": row.get("execution_authorization"),
     }
@@ -222,6 +225,23 @@ class BoardSync:
                 roles[(row["role"], row["thread_id"])] = row
         return roles
 
+    @staticmethod
+    def _verified_tasks(workflow: Any, binding: dict[str, Any]) -> tuple[list, list, dict]:
+        """Verify the original contract identities before reading or publishing a group."""
+        ids = [t["task_id"] for t in binding["tasks"]]
+        rows = workflow.list_board(task_ids=ids)["tasks"]
+        actual = {row["task_id"]: row for row in rows}
+        if len(actual) != len(rows) or not set(actual).issubset(ids):
+            raise BoardSyncError("board_projection_ambiguous")
+        valid, invalid = [], []
+        for t in binding["tasks"]:
+            row = actual.get(t["task_id"])
+            if row and row.get("worker") == t["worker"] and row.get("acceptor") == t["acceptor"]:
+                valid.append(t)
+            else:
+                invalid.append(t["task_id"])
+        return valid, invalid, actual
+
     def _matching_bindings(self, workflow: Any, changed_task_id: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         configured = _read_bindings(self.bindings_path)
         configured_task_ids = {task["task_id"] for binding in configured for task in binding["tasks"]}
@@ -240,20 +260,11 @@ class BoardSync:
                 continue
             if changed_task_id is not None and all(t["task_id"] != changed_task_id for t in binding["tasks"]):
                 continue
-            ids = [t["task_id"] for t in binding["tasks"]]
             try:
-                projection = workflow.list_board(task_ids=ids)
+                valid, invalid, actual = self._verified_tasks(workflow, binding)
             except Exception:
                 pending.append({"role": key[0], "thread_id": key[1], "state": "projection_unavailable"})
                 continue
-            rows = projection.get("tasks", []) if isinstance(projection, dict) else []
-            actual = {row.get("task_id"): row for row in rows if isinstance(row, dict)}
-            valid = [t for t in binding["tasks"] if t["task_id"] in actual
-                     and actual[t["task_id"]].get("worker") == t["worker"]
-                     and actual[t["task_id"]].get("acceptor") == t["acceptor"]]
-            invalid = [t["task_id"] for t in binding["tasks"] if t["task_id"] not in actual
-                       or t["task_id"] in actual and (actual[t["task_id"]].get("worker") != t["worker"]
-                                                     or actual[t["task_id"]].get("acceptor") != t["acceptor"])]
             if invalid:
                 pending.append({"role": key[0], "thread_id": key[1], "state": "pending_binding",
                                 "task_ids": invalid})
@@ -268,6 +279,20 @@ class BoardSync:
             pending.append({"state": "board_binding_missing", "task_id": changed_task_id,
                             "task_ids": [changed_task_id]})
         return ready, pending
+
+    def _owner_warning(self, context: dict[str, str]) -> str | None:
+        """Flag potential conflicts only. A reporting thread need not execute its old tasks."""
+        worker, owner = context.get("worker"), context.get("acceptor")
+        if not worker or not owner:
+            return None
+        thread = _uuid_identity(worker)
+        same_worker = False
+        for group in self.configured_bindings():
+            other = [t for t in group["tasks"] if t["acceptor"] != owner]
+            if other and thread and thread == _uuid_identity(group["thread_id"]):
+                return "reporting_thread_has_other_acceptor"
+            same_worker |= any(t["worker"] == worker for t in other)
+        return "worker_has_other_acceptor" if same_worker else None
 
     def sync_after_change(self, workflow: Any, changed_task_id: str) -> list[dict[str, Any]]:
         bindings, pending = self._matching_bindings(workflow, changed_task_id)
@@ -291,6 +316,12 @@ class BoardSync:
                                    if isinstance(task.get(key), str) and task[key].strip()}
                         result["task_context"] = context
                         result["context_state"] = "available"
+                        conflict = self._owner_warning(context)
+                        if conflict:
+                            result["binding_conflict"] = conflict
+                            result["next_action"] = (
+                                "既有岗位范围包含其他验收人的任务。请保留旧绑定，核对独立授权范围；"
+                                "勿覆盖旧项或合并发布。显式配置的多组可用 workflow_board_overview 只读核对。")
                 except Exception:
                     # The diagnostic remains actionable when projection context is unavailable.
                     result["context_state"] = "task_projection_unavailable"

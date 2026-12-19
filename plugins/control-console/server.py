@@ -352,6 +352,9 @@ class ControlConsole:
             "coverage_note": "每次状态调用共用一次固定loopback GET快照，按绑定逐一校验；仅检查配置白名单，不轮询。"}
         return result
 
+    def board_overview(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.board_readback.overview(self.workflow, self.board_sync, args["task_ids"])
+
     def board_readback_result(self, args: dict[str, Any]) -> dict[str, Any]:
         return self.board_readback.read(self.workflow, self.board_sync, args.get("task_ids"))
 
@@ -553,6 +556,8 @@ TOOL_DEFS = [
          "required": ["task_id", "actor", "new_scope_version", "package_spec"], "additionalProperties": False}},
     {"name": "workflow_board_status", "description": "只读查看显式看板白名单、未绑定配置及board handoff状态；不返回payload或claim token。",
      "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
+    {"name": "workflow_board_overview", "description": "按指定任务跨岗位只读核对看板与工作流的状态、版本和代次，标记混合验收组。仅核对显式绑定，不返回正文或身份，不绑定、不派发、不签收。",
+     "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "required": ["task_ids"], "additionalProperties": False}},
     {"name": "workflow_board_readback", "description": "只读GET固定本机共享看板API；仅返回当前配置角色/线程绑定和task子集，不返回其他角色卡，也不改任务状态。",
      "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "additionalProperties": False}},
     {"name": "workflow_board_flush", "description": "显式派送同库pending board handoff；可用task_ids精确限定一个完整配置白名单；unknown/sending/submitted/failed不会自动重发。",
@@ -611,6 +616,7 @@ HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], 
     "workflow_analyze_blocked": (ControlConsole.analyze_blocked, {"task_id", "actor", "analysis", "evidence", "disposition", "next_action"}, {"task_id", "actor", "analysis", "evidence", "disposition", "next_action"}),
     "workflow_revise": (ControlConsole.revise, {"task_id", "actor", "new_scope_version", "package_spec"}, {"task_id", "actor", "new_scope_version", "package_spec"}),
     "workflow_board_status": (ControlConsole.board_status, {"limit"}, set()),
+    "workflow_board_overview": (ControlConsole.board_overview, {"task_ids"}, {"task_ids"}),
     "workflow_board_readback": (ControlConsole.board_readback_result, {"task_ids"}, set()),
     "workflow_board_flush": (ControlConsole.board_flush, {"limit", "task_ids"}, set()),
     "workflow_board_reconcile": (ControlConsole.board_reconcile, {"handoff_id", "owner", "outcome", "receipt", "evidence"}, {"handoff_id", "owner", "outcome", "evidence"}),
