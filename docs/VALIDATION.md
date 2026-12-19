@@ -1,5 +1,26 @@
 # 验证覆盖
 
+## Windows 桌面预览版
+
+在仓库根目录运行以下命令，分别检查桌面功能、安装与回滚、第三方文件清单及版本约束。测试使用系统 Python 和临时目录。内置 Python 的完整离线包另有运行库和许可验证。
+
+~~~powershell
+python -X utf8 -B -m unittest discover -s tests -v
+python -X utf8 -B -m unittest discover -s plugins/control-console -p test_board_sync_diagnostics.py -v
+~~~
+
+源码清单 `SHA256SUMS` 按 Git 中的实际字节计算，包含除清单自身外的所有跟踪文件。在未转换换行符的源码归档根目录可用 `sha256sum -c SHA256SUMS` 核对。安装版的 `nai-release.json` 只覆盖安装所需的程序和运行环境，两个清单的范围不同。
+
+在 Windows 本地生成源码归档时，Git 也可能根据 `core.autocrlf` 改写归档里的换行符。请在已提交的版本上使用以下命令。它只影响本次导出，保留本机 Git 设置。
+
+~~~powershell
+git -c core.autocrlf=false archive --format=zip --output=../NaiConsoles-source.zip HEAD
+~~~
+
+发布前应从新检出的源码复核第三方文件。`web-board/vendor/` 各文件按 `PROVENANCE.json` 锁定的原始字节保存。jKanban 的许可文件使用 CRLF，Dragula 的许可文件使用 LF。遇到不一致时先核对 Git 换行转换和实际文件，保留校验基准。
+
+## 独立工作流与协作看板
+
 本发布在 Windows / Python 3.14 / Node.js 环境进行本地合成验证；不访问生产任务库、现有组织看板、业务工程、QQ或模型服务。
 
 ```powershell

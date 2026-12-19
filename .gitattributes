@@ -1,0 +1,3 @@
+# Vendor files have individual byte-level SHA-256 pins, including mixed EOL conventions.
+web-board/vendor/* -text
+SHA256SUMS text eol=lf

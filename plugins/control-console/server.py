@@ -352,6 +352,9 @@ class ControlConsole:
             "coverage_note": "每次状态调用共用一次固定loopback GET快照，按绑定逐一校验；仅检查配置白名单，不轮询。"}
         return result
 
+    def board_overview(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.board_readback.overview(self.workflow, self.board_sync, args["task_ids"])
+
     def board_readback_result(self, args: dict[str, Any]) -> dict[str, Any]:
         return self.board_readback.read(self.workflow, self.board_sync, args.get("task_ids"))
 
@@ -553,6 +556,8 @@ TOOL_DEFS = [
          "required": ["task_id", "actor", "new_scope_version", "package_spec"], "additionalProperties": False}},
     {"name": "workflow_board_status", "description": "只读查看显式看板白名单、未绑定配置及board handoff状态；不返回payload或claim token。",
      "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
+    {"name": "workflow_board_overview", "description": "按指定任务跨岗位只读核对状态、版本和代次，标记混合验收组。differences 区分最新报告未覆盖、字段不一致和格式问题。仅核对显式绑定，不返回正文或身份，不绑定、不派发、不签收。",
+     "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "required": ["task_ids"], "additionalProperties": False}},
     {"name": "workflow_board_readback", "description": "只读GET固定本机共享看板API；仅返回当前配置角色/线程绑定和task子集，不返回其他角色卡，也不改任务状态。",
      "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "additionalProperties": False}},
     {"name": "workflow_board_flush", "description": "显式派送同库pending board handoff；可用task_ids精确限定一个完整配置白名单；unknown/sending/submitted/failed不会自动重发。",
@@ -611,6 +616,7 @@ HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], 
     "workflow_analyze_blocked": (ControlConsole.analyze_blocked, {"task_id", "actor", "analysis", "evidence", "disposition", "next_action"}, {"task_id", "actor", "analysis", "evidence", "disposition", "next_action"}),
     "workflow_revise": (ControlConsole.revise, {"task_id", "actor", "new_scope_version", "package_spec"}, {"task_id", "actor", "new_scope_version", "package_spec"}),
     "workflow_board_status": (ControlConsole.board_status, {"limit"}, set()),
+    "workflow_board_overview": (ControlConsole.board_overview, {"task_ids"}, {"task_ids"}),
     "workflow_board_readback": (ControlConsole.board_readback_result, {"task_ids"}, set()),
     "workflow_board_flush": (ControlConsole.board_flush, {"limit", "task_ids"}, set()),
     "workflow_board_reconcile": (ControlConsole.board_reconcile, {"handoff_id", "owner", "outcome", "receipt", "evidence"}, {"handoff_id", "owner", "outcome", "evidence"}),
@@ -625,6 +631,69 @@ HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], 
 def _tool_error(message: str) -> dict[str, Any]:
     payload = json.dumps({"error": message}, ensure_ascii=False, separators=(",", ":"))
     return {"content": [{"type": "text", "text": payload}], "isError": True}
+
+
+class DesktopQueries:
+    """No workflow writer, dispatcher, execution controller or board publisher is constructed."""
+    filters = {"q","status","worker","project","limit","offset"}
+    tools = [
+        {"name":"workflow_status","description":"读取指定任务的状态、范围和历史。仅限本机查询。",
+         "annotations":{"readOnlyHint":True},
+         "inputSchema":{"type":"object","additionalProperties":False,"required":["task_id"],
+                        "properties":{"task_id":{"type":"string","minLength":1,"maxLength":160},
+                                      "before":{"type":"integer","minimum":0,"maximum":2**53-1}}}},
+        {"name":"workflow_list","description":"按项目、状态、负责人或关键词分页查询本机任务。",
+         "annotations":{"readOnlyHint":True},
+         "inputSchema":{"type":"object","additionalProperties":False,"properties":{
+             **{key:{"type":"string","maxLength":160} for key in ("q","status","worker","project")},
+             "limit":{"type":"integer","minimum":1,"maximum":100},
+             "offset":{"type":"integer","minimum":0,"maximum":10000000}}}},
+    ]
+
+    def __init__(self, root, state):
+        self.root=Path(__file__).resolve().parents[2]
+        self.state=self.root/"var/workflow.sqlite3"
+        if root!=self.root or state!=self.state:
+            raise SafeInputError("desktop_configuration_mismatch")
+        self.check_state()
+        sys.path.insert(0,str(self.root/"web-board"))
+        import console_host
+        if console_host.HOME!=self.root:
+            raise SafeInputError("desktop_configuration_mismatch")
+        self.snapshot=console_host.public_snapshot
+
+    def check_state(self):
+        if self.state.resolve()!=self.state or not self.state.is_file() or self.state.stat().st_nlink!=1:
+            raise SafeInputError("desktop_database_unavailable")
+
+    def call(self,params):
+        name=params.get("name")
+        args=params.get("arguments",{})
+        if name not in ("workflow_status","workflow_list"):
+            return _tool_error("desktop_read_only")
+        allowed=self.filters if name=="workflow_list" else {"task_id","before"}
+        if not isinstance(args,dict) or set(args)-allowed:
+            return _tool_error("arguments_invalid_shape")
+        for key,value in args.items():
+            if key in ("limit","offset","before"):
+                if type(value)!=int or not 0<=value<=2**53-1:
+                    return _tool_error("arguments_invalid_shape")
+            elif not isinstance(value,str) or len(value)>160:
+                return _tool_error("arguments_invalid_shape")
+        if name=="workflow_status" and not args.get("task_id","").strip():
+            return _tool_error("arguments_invalid_shape")
+        try:
+            self.check_state()
+            data=self.snapshot(**args)
+            if name=="workflow_status":
+                data=data["detail"]
+                if data is None:
+                    return _tool_error("task_not_found")
+            else:
+                data={k:data[k] for k in ("tasks","total","matched","offset","limit","has_more","project_issue")}
+            return {"content":[{"type":"text","text":json.dumps(data,ensure_ascii=False)}],"structuredContent":data}
+        except Exception:
+            return _tool_error("desktop_query_unavailable")
 
 
 def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
@@ -662,8 +731,13 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "codexteam-control-console", "version": "0.4.0"},
             "instructions": "本机stdio适配器；actor为调用者断言而非认证；工作状态复用原SQLite。执行控制只启动当前显式授权指针绑定的独占消费者，idle不调用模型；无任意shell或业务恢复。"}}
+        if isinstance(console,DesktopQueries):
+            response["result"]["instructions"]="桌面只读查询。任务变更和报告导入请使用本机管理窗口。"
+            response["result"]["serverInfo"]={"name":"nai-desktop-queries","version":"0.4.56"}
     elif method == "tools/list":
-        response = {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOL_DEFS}}
+        response = {"jsonrpc": "2.0", "id": request_id, "result": {"tools": console.tools if isinstance(console,DesktopQueries) else TOOL_DEFS}}
+    elif method == "tools/call" and isinstance(console,DesktopQueries):
+        response={"jsonrpc":"2.0","id":request_id,"result":console.call(params)}
     elif method == "tools/call":
         name = params.get("name")
         entry = HANDLERS.get(name) if isinstance(name, str) else None
@@ -675,6 +749,9 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
             try:
                 if not isinstance(arguments, dict) or set(arguments) - allowed or required - set(arguments):
                     raise SafeInputError("arguments_invalid_shape")
+                # A caller-supplied string cannot establish a Windows desktop identity.
+                if str(arguments.get("actor","")).strip().lower().startswith("win:"):
+                    raise SafeInputError("desktop_identity_requires_local_confirmation")
                 value = handler(console, arguments)
                 if name in {"workflow_submit", "workflow_submit_package", "workflow_claim", "workflow_start",
                             "workflow_report", "workflow_accept", "workflow_reject_result", "workflow_recover", "workflow_progress",
@@ -709,6 +786,7 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--desktop-read-only",action="store_true")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--state", required=True, help="explicit local SQLite state file")
     parser.add_argument("--board-bindings", default="var/config/board-bindings.json")
@@ -723,9 +801,13 @@ def main(argv: list[str] | None = None) -> int:
         state_path = Path(args.state).expanduser()
         if not state_path.is_absolute():
             state_path = project_root / state_path
-        console = ControlConsole(project_root, state_path, Path(args.board_bindings),
-            Path(args.board_roles), Path(args.board_cli), Path(args.dispatch_bindings),
-            args.thread_db, args.codex)
+        installed=(Path(__file__).resolve().parents[2]/"nai-release.json").exists()
+        if args.desktop_read_only or installed:
+            console=DesktopQueries(project_root,state_path)
+        else:
+            console = ControlConsole(project_root, state_path, Path(args.board_bindings),
+                Path(args.board_roles), Path(args.board_cli), Path(args.dispatch_bindings),
+                args.thread_db, args.codex)
     except (OSError, SafeInputError, RuntimeError):
         print(json.dumps({"error": "startup_configuration_invalid"}), file=sys.stderr, flush=True)
         return 2

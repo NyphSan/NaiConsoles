@@ -2,9 +2,28 @@
 
 NaiConsoles 把授权执行包、明确负责人、实际进展、结果验收和组织任务看板接到同一个本地工作流。仓库包含实际主控插件、SQLite 状态机、受控执行与同步依赖，以及原组织看板的便携源码。
 
-**这是需要本机配置的源码包，不是已经运行的后台服务。** 仓库只有明确合成示例，没有真实角色/聊天绑定、任务、运行状态、凭据、业务工程、作品或原工作区历史。`actor` 只是本地责任声明，不是认证。
+## Windows 桌面预览版 0.4.56
 
-## 快速开始
+**从源码开始**。Windows 上准备 Python 3.11 或更高版本，需包含 Tk。首次体验建议在新的本地目录解压源码，运行下面两条命令完成初始化和检查。已有工作库请先阅读[备份和迁移说明](docs/desktop.md)，避免覆盖原配置。
+
+~~~powershell
+python -X utf8 -B scripts/configure_local.py --root .
+python -X utf8 -B scripts/configure_local.py --root . --check
+~~~
+
+| 想做的事 | 从仓库根目录打开 |
+| --- | --- |
+| 管理项目、新建任务、验收、备份 | [NaiConsoles.cmd](NaiConsoles.cmd) |
+| 单独打开新建或验收窗口 | [NewTask.cmd](NewTask.cmd) 或 [ReviewTask.cmd](ReviewTask.cmd) |
+| 查看任务、项目和岗位报告 | [OpenBoard.cmd](OpenBoard.cmd)，服务窗口需保持打开 |
+
+桌面看板使用本机动态端口。重复打开同一目录的看板会复用原实例。网页和侧栏只读，任务操作在本机管理窗口完成。任务数和岗位报告数分别统计。内置运行环境版用户请按[桌面手册](docs/desktop.md)使用随包的 Install.cmd，源码树不含预装的 Python。
+
+桌面安装版的 MCP 只开放 `workflow_list` 与 `workflow_status`。下文的完整插件、演示数据及固定端口用于开发和独立部署。旧登录任务若指向安装目录内的 `board_runner.py`，升级前请先核对路径。桌面安装版会移出该旧脚本，并且不会自动改写系统计划任务。
+
+## 开发与独立协作看板
+
+仓库只附合成示例。`actor` 用于声明本地责任，身份认证由使用环境负责。
 
 下载源码后，在**仓库根目录**执行。运行时只需 Python 标准库；本次验证环境为 Windows / Python 3.14。Node.js 用于可选的 JavaScript 检查，不需要 npm 安装或前端构建。
 
@@ -27,9 +46,9 @@ $env:NAICONSOLES_BOARD_URL = "http://127.0.0.1:8769/api/progress"
 
 ## MCP 入口与本机接线
 
-初始化后，将 **`var/config/control-console.mcp.json`** 作为你的本地 MCP 宿主配置入口；先检查其中 Python 可执行程序与安装根路径。需要指定 Python 时使用 `--python <本机可执行程序路径>`。配置文件只留本机，不提交到 Git。
+首次初始化生成只读桌面查询配置。已有配置会保留，请核对实际参数。将 **`var/config/control-console.mcp.json`** 作为你的本地 MCP 宿主配置入口；先检查其中 Python 可执行程序与安装根路径。需要指定 Python 时使用 `--python <本机可执行程序路径>`。配置文件只留本机，不提交到 Git。
 
-插件目录不能脱离本仓库的 `tools/` 依赖单独复制后就声称可运行。直接 stdio 启动也可使用：
+开发完整插件时请保留仓库中的工具依赖。以下命令在源码目录直接启动 stdio 服务，权限与上面的只读桌面配置不同。
 
 ```powershell
 python -X utf8 -B plugins/control-console/server.py --project-root . --state var/workflow.sqlite3 --board-bindings var/config/board-bindings.json
@@ -80,7 +99,7 @@ python -X utf8 -B plugins/control-console/server.py --project-root . --state var
 
 看板不可达时先核原监听、服务进程和启动入口；确认无实例后按快速开始中的原命令恢复，保留既有配置、数据和本机访问检查。按需运行不等于开机自启，不能从无监听推断此前崩溃原因。
 
-恢复已有发布队列时，`workflow_board_flush`支持可选`task_ids`，要求精确等于一个既有配置绑定的完整任务集合。它核当前身份/白名单，筛选完整匹配的最新pending，一次至多派送一条，避免无关队列前置导致误派；省略选择器保持原行为。sending、submitted、unknown、failed不自动重发。匹配查询最多读取该接收方原顺序返回的500条，在窗口内选最新，超过窗口不能宣称完整覆盖。
+恢复已有发布队列时，`workflow_board_flush`支持可选`task_ids`，要求精确等于一个既有配置绑定的完整任务集合。它核当前身份/白名单，筛选完整匹配的最新pending，一次至多派送一条，避免无关队列前置导致误派；省略选择器保持原行为。sending、submitted、unknown、failed不自动重发。当前运行时按岗位、接收方和相同的完整任务集合筛选，再取最新记录。其他岗位、旧子集和早期批次不会抢占本次名额。等时按创建时间和插入顺序决胜。状态查询涵盖各投递状态，数量仅代表所选样本。若本地配置已就绪但持久绑定缺失或不匹配，configured_pending 会显示 runtime_binding_missing 或 runtime_binding_mismatch。查询不补建绑定，不发送任务。
 
 生成新快照时，角色、执行者与验收者绑定仍须按显式配置完整匹配该快照的任务全集，且新记录recipient须与payload.thread_id相符。对旧pending则按兼容子集规则处理：只有更新快照确认为submitted，且旧项与当前任务事实在代数、范围、状态及任务引用上仍兼容时，才可在原事务内将被更新快照覆盖的旧子集标为superseded；旧payload与事件保留。该规则不要求旧pending也与新快照任务全集完全相同。失败、未知、发送中、结构不完整、版本过期、范围冲突、更新快照不完整、非子集或部分重叠均保留原状态。详见《验证说明》中的合成状态机覆盖。
 

@@ -86,7 +86,11 @@
     const org = base.map(organizationCard);
     const progress = [];
     (Array.isArray(data.progress_cards) ? data.progress_cards : []).forEach(report => {
-      (Array.isArray(report.tasks) ? report.tasks : []).forEach((task, index) => progress.push(progressCard(task, report, index)));
+      (Array.isArray(report.tasks) ? report.tasks : []).forEach((task, index) => {
+        const card = progressCard(task, report, index);
+        if (data.desktop_summary) card._key = 'progress:' + task.board_key;
+        progress.push(card);
+      });
     });
     return org.concat(progress);
   }
@@ -299,7 +303,7 @@
       const href = evidenceHref(path);
       const sourceTime = entry.source_time || entry.received_at || '';
       return '<li><div><strong>' + escapeHtml(name) + '</strong>' +
-        (href ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener">打开本机证据 ↗</a>' : '<span class="path-text">' + escapeHtml(path || '路径未提供') + '</span>') +
+        (href ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener">打开本机证据 ↗</a>' : '<span class="path-text">' + escapeHtml(entry.restricted ? '证据路径仅在本机报告中保留' : path || '路径未提供') + '</span>') +
         (sourceTime ? '<small>证据源时间：' + escapeHtml(sourceTime) + '</small>' : '') + '</div></li>';
     }).join('');
     return '<section class="detail-field evidence-field"><h3>' + escapeHtml(label) + '</h3><ul class="evidence-list">' + rows + '</ul></section>';
@@ -344,7 +348,7 @@
         detailField(isBoardReview ? '看板复核状态' : '岗位状态（自报）', card.state) + detailField(isBoardReview ? '看板复核验收状态' : (hasRetainedReview ? '当前自报验收状态' : '验收状态（岗位自报，未独立核验）'), card.acceptance.state) + detailField('验收范围（当前记录）', card.acceptance.scope) +
         detailField('验收人（当前记录）', card.acceptance.acceptor) + (hasRetainedReview ? detailField('同范围原接受核验', '来自服务器校验的不可变复核报告 ' + card.acceptance_review.report_id + '；范围与当前 state/scope/acceptor/evidence 完全相同。') + detailField('原接受人', card.acceptance_review.acceptor) + detailField('原接受范围', card.acceptance_review.scope) + renderEvidence(card.acceptance_review.evidence, '原接受证据') : '') +
         detailField('依赖', card.dependencies) + detailField('阻塞 / 限制', card.blocker) +
-        renderHandoff(card) + detailField('原记录下一步', card.next) + detailField('负责人角色', card.role) + detailField('线程 ID', card.thread_id) +
+        renderHandoff(card) + detailField('原记录下一步', card.next) + detailField('负责人角色', card.role) + (card.thread_id ? detailField('线程 ID', card.thread_id) : '') +
         detailField('来源类别', card.source_class) + detailField(isBoardReview ? '复核时间' : '自报时间', displayTime(card.reported_at)) + detailField('本机接收时间', displayTime(card.received_at)) +
         (isBoardReview ? detailField('被复核报告 ID', card.reviewed_report_id) : '') +
         detailField('报告 ID', card.report_id) + detailField('最近报告状态', card.stale_in_latest_report ? '此任务未出现在该岗位最近一次报告中' : '当前报告中的任务') +
@@ -354,7 +358,7 @@
     }
     const original = Object.assign({}, card);
     delete original._analysis; delete original._kind; delete original._key;
-    body += '<details class="raw-record"><summary>展开原始字段与值</summary><pre>' + escapeHtml(JSON.stringify(original, null, 2)) + '</pre></details>';
+    if (!lastApiData?.desktop_summary) body += '<details class="raw-record"><summary>展开原始字段与值</summary><pre>' + escapeHtml(JSON.stringify(original, null, 2)) + '</pre></details>';
     document.getElementById('dialog-body').innerHTML = body;
     if (typeof cardDialog.showModal === 'function') cardDialog.showModal();
     else cardDialog.setAttribute('open', '');
@@ -366,7 +370,7 @@
     dot.classList.toggle('status-dot-warning', !ok);
     document.getElementById('load-status').textContent = message;
     const received = ok && lastApiData && Array.isArray(lastApiData.role_coverage) ? lastApiData.role_coverage.map(row => row.received_at).filter(Boolean).sort().pop() : null;
-    document.getElementById('updated-date').textContent = received ? displayTime(received) : (window.BOARD_DATA.updated || '—');
+    document.getElementById('updated-date').textContent = received ? displayTime(received) : (window.BOARD_DATA?.updated || '—');
   }
 
   function renderCoverage(data) {
@@ -399,7 +403,7 @@
       allCards = normalizeBoard(data);
       historicalCards = (Array.isArray(data.historical_records) ? data.historical_records : []).map((record, index) => {
         const card = progressCard(record, record, index);
-        card._kind = 'history'; card._key = 'history:' + String(record.thread_id || '') + ':' + String(record.role || '') + ':' + String(record.id || index);
+        card._kind = 'history'; card._key = 'history:' + (data.desktop_summary ? record.board_key : String(record.thread_id || '') + ':' + String(record.role || '') + ':' + String(record.id || index));
         card._analysis = window.BOARD_STATE.analyze(card);
         return card;
       });
