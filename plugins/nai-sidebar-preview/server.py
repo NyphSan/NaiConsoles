@@ -1,4 +1,5 @@
 """Read-only desktop task overview over MCP stdio."""
+import hashlib
 import json
 import desktop
 import sys
@@ -6,7 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 UI_PATH = ROOT / "ui" / "index.html"
-UI_URI = "ui://nai-sidebar-preview/home"
+UI_REVISION = hashlib.sha256(UI_PATH.read_bytes()).hexdigest()[:12]
+UI_URI_BASE = "ui://nai-sidebar-preview/home"
+UI_URI = f"{UI_URI_BASE}-{UI_REVISION}"
 MIME = "text/html;profile=mcp-app"
 TOOL_NAME = "open_nai_console_preview"
 FIELDS = {k:{"type":"string","maxLength":160} for k in ("q","status","worker","task_id","project")}
@@ -58,10 +61,17 @@ def process(method, params):
     if method == "resources/templates/list":
         return {"resourceTemplates": []}
     if method == "resources/read":
-        if params.get("uri") != UI_URI:
+        requested_uri = params.get("uri")
+        # Existing Codex MCP Apps can keep the previous URI in an open sidebar
+        # instance. Serve current bytes for the base URI and older hashed
+        # revisions so reopening the existing entry does not pin stale HTML.
+        if not isinstance(requested_uri, str) or not (
+            requested_uri == UI_URI_BASE or requested_uri == UI_URI
+            or requested_uri.startswith(UI_URI_BASE + "-")
+        ):
             raise ValueError("Unknown resource.")
         return {"contents": [{
-            "uri": UI_URI, "mimeType": MIME,
+            "uri": requested_uri, "mimeType": MIME,
             "text": UI_PATH.read_text(encoding="utf-8"),
             "_meta": {"ui": {"csp": {"connectDomains": [], "resourceDomains": []}}},
         }]}
