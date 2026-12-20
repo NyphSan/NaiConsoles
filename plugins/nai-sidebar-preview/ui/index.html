@@ -1053,7 +1053,13 @@ if(embedded){
   if(handle){artCalls.delete(m.id);handle(m.result?.structuredContent)}
   return
  }
- if(m.id==='init'&&m.result){send('ui/notifications/initialized',{});refresh()}
+ if(m.id==='init'&&m.result){
+  send('ui/notifications/initialized',{});
+  // Let the host finish the MCP Apps handshake before the first tool call.
+  // Calling tools/call in the same message turn makes the desktop bridge
+  // reject the view as an uninitialized app.
+  setTimeout(refresh,50)
+ }
  else if(m.method==='ui/notifications/tool-result'&&m.params?.structuredContent&&!pending)render(m.params.structuredContent);
  else if(m.id===pending)render(m.result?.structuredContent||{error:'无法读取，请重新打开主控台'})
  });
