@@ -24,6 +24,9 @@ def _load_module(name: str, path: Path):
     if spec is None or spec.loader is None:
         raise RuntimeError("module_unavailable")
     module = importlib.util.module_from_spec(spec)
+    # Register before execution so decorators and type-aware module code can
+    # resolve ``__module__`` during import (for example dataclasses).
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -477,6 +480,38 @@ class ControlConsole:
         # The legacy feedback collector depends on a separate private service.
         return {"status": "unconfigured", "reason": "external_feedback_intake_not_in_export"}
 
+    def heartbeat_policy(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Read or update the user-controlled heartbeat policy."""
+        module = _load_module('control_console_heartbeat_policy', Path(__file__).with_name('heartbeat_policy.py'))
+        action = args.get('action', 'get')
+        try:
+            policy = module.load_policy(self.project_root)
+            if action == 'get':
+                return {"policy": policy.to_dict(), "path": str(module.policy_path(self.project_root))}
+            if action != 'set':
+                raise SafeInputError('heartbeat_policy_action_invalid')
+            actor = self._string(args.get('actor'), 'actor', max_len=200)
+            enabled = args.get('enabled') if 'enabled' in args else None
+            interval = args.get('interval_seconds') if 'interval_seconds' in args else None
+            return module.save_policy(self.project_root, enabled=enabled,
+                                      interval_seconds=interval, actor=actor)
+        except module.HeartbeatPolicyError as exc:
+            raise SafeInputError(exc.args[0]) from None
+
+    def heartbeat_tick(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Read policy and choose board work before an optimization review."""
+        module = _load_module('control_console_heartbeat_policy', Path(__file__).with_name('heartbeat_policy.py'))
+        try:
+            policy = module.load_policy(self.project_root)
+            board = self.workflow.list_board(limit=500)
+            tasks = board.get('tasks', []) if isinstance(board, dict) else []
+            decision = module.choose_tick_action(policy, tasks if isinstance(tasks, list) else [])
+            return {"policy": policy.to_dict(), "decision": decision,
+                    "task_count": len(tasks) if isinstance(tasks, list) else 0,
+                    "executed": False}
+        except module.HeartbeatPolicyError as exc:
+            raise SafeInputError(exc.args[0]) from None
+
     def execution_control(self, args: dict[str, Any]) -> dict[str, Any]:
         module = _load_module('control_console_execution_control', Path(__file__).with_name('execution_control.py'))
         try:
@@ -496,6 +531,10 @@ TOOL_DEFS = [
      "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","start","stop"],"default":"status"},"actor":{"type":"string","minLength":1}},"additionalProperties":False}},
     {"name": "intake_control", "description": "查询可选反馈采集入口；独立采集器未随包提供时返回unconfigured。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "start", "stop"]}, "resume_stopped": {"type": "boolean", "default": False}}, "additionalProperties": False}},
+    {"name": "heartbeat_policy", "description": "读取或修改用户控制的自主推进心跳设置；默认关闭。set只修改启用开关和唤醒间隔，不启动后台进程。",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["get", "set"], "default": "get"}, "enabled": {"type": "boolean"}, "interval_seconds": {"type": "integer", "minimum": 60, "maximum": 86400}, "actor": {"type": "string", "minLength": 1}}, "additionalProperties": False}},
+    {"name": "heartbeat_tick", "description": "按当前策略读取完整任务看板并决定优先推进看板任务，空看板才返回optimization_review；只选择，不执行任务。",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "workflow_submit", "description": "提交一个位于项目授权根内的工作包元数据。Actor是本地断言，不是认证。",
      "inputSchema": {"type": "object", "properties": {"contract": {"type": "object", "properties": {
          "task_id": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1},
@@ -582,6 +621,8 @@ TOOL_DEFS = [
 HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], set[str]]] = {
     "workflow_execution_control": (ControlConsole.execution_control, {"action", "actor"}, set()),
     "intake_control": (ControlConsole.intake_control, {"action", "resume_stopped"}, set()),
+    "heartbeat_policy": (ControlConsole.heartbeat_policy, {"action", "enabled", "interval_seconds", "actor"}, set()),
+    "heartbeat_tick": (ControlConsole.heartbeat_tick, set(), set()),
     "workflow_submit": (ControlConsole.submit, {"contract"}, {"contract"}),
     "workflow_submit_package": (ControlConsole.submit_package, {"actor", "contract"}, {"actor", "contract"}),
     "workflow_claim": (ControlConsole.claim, {"task_id", "actor", "lease_seconds"}, {"task_id", "actor"}),

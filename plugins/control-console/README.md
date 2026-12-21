@@ -87,3 +87,23 @@ python -X utf8 -B plugins/control-console/maintain_bindings.py `
 
 `exact-tasks.json` 必须是明确的 `{task_id, worker, acceptor}` 数组。维护完成后，
 再用 `workflow_board_status` 和原看板读回核对，不能把配置文件写成功当成任务已发布。
+
+### 用户控制的持续推进心跳
+
+持续推进心跳属于主控台策略，外部调度器只负责按时间唤醒，不拥有任务选择权。
+默认策略是关闭，配置文件为 `var/config/heartbeat-policy.json`。通过 MCP
+工具 `heartbeat_policy` 读取或修改启用状态和间隔：
+
+```json
+{"action":"set","enabled":true,"interval_seconds":600,"actor":"local-owner"}
+```
+
+间隔范围为 60 秒到 86400 秒，写入采用临时文件、`fsync` 和原子替换。停用时：
+
+```json
+{"action":"set","enabled":false,"actor":"local-owner"}
+```
+
+`heartbeat_tick` 只读取当前策略和完整任务看板，优先返回一个可执行的看板任务；
+看板没有可执行任务时才返回 `optimization_review`。它只做选择，不启动模型、
+不派发任务、不修改任务状态。真正的执行、失败记录和验收仍沿现有 Workflow 状态机。
