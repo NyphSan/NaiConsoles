@@ -505,7 +505,18 @@ class ControlConsole:
             policy = module.load_policy(self.project_root)
             board = self.workflow.list_board(limit=500)
             tasks = board.get('tasks', []) if isinstance(board, dict) else []
-            decision = module.choose_tick_action(policy, tasks if isinstance(tasks, list) else [])
+            try:
+                bound_task_ids = {
+                    task_id
+                    for binding in self.thread_dispatch.bindings()
+                    for task_id in binding["task_ids"]
+                }
+            except DispatchError:
+                bound_task_ids = set()
+            decision = module.choose_tick_action(
+                policy, tasks if isinstance(tasks, list) else [],
+                available_task_ids=bound_task_ids,
+            )
             dispatch = {"state": "not_run", "results": []}
             if policy.enabled and decision.get("action") == "board_tasks":
                 try:

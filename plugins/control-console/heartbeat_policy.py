@@ -119,13 +119,14 @@ def save_policy(project_root: str | os.PathLike[str], *, enabled: bool | None = 
     return {"policy": candidate.to_dict(), "updated_by": actor, "path": str(path)}
 
 
-def choose_tick_action(policy: HeartbeatPolicy, tasks: list[Mapping[str, Any]]) -> dict[str, Any]:
+def choose_tick_action(policy: HeartbeatPolicy, tasks: list[Mapping[str, Any]],
+                       available_task_ids: set[str] | None = None) -> dict[str, Any]:
     """Select all executable board work before optimization review.
 
-    A heartbeat is a coordination tick. It must not silently reduce a board
-    with several responsibilities to the first row returned by the database.
-    The caller still owns dispatch and execution, while this function returns
-    the complete deterministic work set.
+    A heartbeat is a coordination tick. It only treats tasks with an explicit
+    dispatch binding as executable. This prevents archived or unbound rows from
+    being presented as active work. It still returns the complete deterministic
+    set instead of silently reducing several responsibilities to the first row.
     """
     if not policy.enabled:
         return {"action": "disabled", "reason": "heartbeat_disabled"}
@@ -142,6 +143,8 @@ def choose_tick_action(policy: HeartbeatPolicy, tasks: list[Mapping[str, Any]]) 
             continue
         if status in REVIEW_PENDING_STATUSES:
             review_pending_count += 1
+            continue
+        if available_task_ids is not None and task_id not in available_task_ids:
             continue
         if status in EXECUTABLE_STATUSES:
             candidates.append(task)
