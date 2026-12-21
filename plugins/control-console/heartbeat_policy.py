@@ -24,6 +24,13 @@ EXECUTABLE_STATUSES = frozenset({"submitted", "ready", "running", "blocked"})
 REVIEW_PENDING_STATUSES = frozenset({"result"})
 
 
+def _is_heartbeat_maintenance_task(task: Mapping[str, Any]) -> bool:
+    """The heartbeat is a driver, so its own implementation card is never work."""
+    task_id = str(task.get("task_id", "")).upper()
+    goal = str(task.get("goal", "")).lower()
+    return "HEARTBEAT" in task_id or "心跳" in goal
+
+
 class HeartbeatPolicyError(ValueError):
     """The local user-controlled heartbeat policy is invalid."""
 
@@ -124,6 +131,8 @@ def choose_tick_action(policy: HeartbeatPolicy, tasks: list[Mapping[str, Any]]) 
         task_id = task.get("task_id")
         status = task.get("status")
         if not (isinstance(task_id, str) and task_id.strip()):
+            continue
+        if _is_heartbeat_maintenance_task(task):
             continue
         if status in REVIEW_PENDING_STATUSES:
             review_pending_count += 1

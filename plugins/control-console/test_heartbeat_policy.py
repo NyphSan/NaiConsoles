@@ -71,6 +71,24 @@ class HeartbeatPolicyTests(unittest.TestCase):
                 "review_pending_count": 2,
             })
 
+    def test_heartbeat_maintenance_card_is_never_selected_as_work(self):
+        with tempfile.TemporaryDirectory() as root:
+            save_policy(root, enabled=True, actor="test-owner")
+            result = choose_tick_action(load_policy(root), [
+                {"task_id": "CTRL-HEARTBEAT-POLICY", "status": "running", "goal": "实现心跳设置"},
+                {"task_id": "SCL-WORK", "status": "ready", "goal": "推进关卡交互"},
+            ])
+            self.assertEqual(result["action"], "board_task")
+            self.assertEqual(result["task_id"], "SCL-WORK")
+
+    def test_only_heartbeat_maintenance_card_enters_optimization(self):
+        with tempfile.TemporaryDirectory() as root:
+            save_policy(root, enabled=True, actor="test-owner")
+            result = choose_tick_action(load_policy(root), [
+                {"task_id": "CTRL-HEARTBEAT-POLICY", "status": "running", "goal": "实现心跳设置"},
+            ])
+            self.assertEqual(result["action"], "optimization_review")
+
 
 if __name__ == "__main__":
     unittest.main()
