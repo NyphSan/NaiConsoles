@@ -346,10 +346,10 @@
         '<span class="acceptance-badge">' + (isBoardReview ? '看板复核' : (hasRetainedReview ? '岗位当前进度自报 · 同范围原接受已核' : '岗位当前进度自报')) + ' · 验收：' + escapeHtml((hasRetainedReview ? card.acceptance_review.state : card.acceptance.state) || '未知') + '</span>' +
         detailField('任务 ID', card.id) + detailField('目标', card.goal) + detailField('进度', card.progress) +
         detailField(isBoardReview ? '看板复核状态' : '岗位状态（自报）', card.state) + detailField(isBoardReview ? '看板复核验收状态' : (hasRetainedReview ? '当前自报验收状态' : '验收状态（岗位自报，未独立核验）'), card.acceptance.state) + detailField('验收范围（当前记录）', card.acceptance.scope) +
-        detailField('实际接受者（当前记录）', card.acceptance.acceptor || '尚无记录') + (hasRetainedReview ? detailField('同范围原接受核验', '来自服务器校验的不可变复核报告 ' + card.acceptance_review.report_id + '；范围与当前 state/scope/acceptor/evidence 完全相同。') + detailField('原接受人', card.acceptance_review.acceptor) + detailField('原接受范围', card.acceptance_review.scope) + renderEvidence(card.acceptance_review.evidence, '原接受证据') : '') +
+        detailField('实际接受者（当前记录）', card.acceptance.acceptor ? (String(card.acceptance.acceptor).startsWith('thread:') ? '指定验收线程（内部已绑定）' : card.acceptance.acceptor) : '尚无记录') + (hasRetainedReview ? detailField('同范围原接受核验', '来自服务器校验的不可变复核报告 ' + card.acceptance_review.report_id + '；范围与当前 state/scope/acceptor/evidence 完全相同。') + detailField('原接受人', String(card.acceptance_review.acceptor || '').startsWith('thread:') ? '指定验收线程（内部已绑定）' : card.acceptance_review.acceptor) + detailField('原接受范围', card.acceptance_review.scope) + renderEvidence(card.acceptance_review.evidence, '原接受证据') : '') +
         detailField('依赖', card.dependencies) + detailField('阻塞 / 限制', card.blocker) +
         '<p class="board-explanation">待验收表示执行结果已提交，尚未完成独立验收。它不会阻止其他可执行任务继续推进。</p>' +
-        renderHandoff(card) + detailField('建议动作（原记录）', card.next) + detailField('负责人角色', card.role) + (card.thread_id ? detailField('工作线程（内部标识）', card.thread_id) : '') +
+        renderHandoff(card) + detailField('建议动作（原记录）', card.next) + detailField('负责人角色', card.role) + (card.thread_id ? detailField('工作归属', '当前主控台工作线程（内部标识已收纳到原始记录）') : '') +
         detailField('来源类别', card.source_class) + detailField(isBoardReview ? '复核时间' : '自报时间', displayTime(card.reported_at)) + detailField('本机接收时间', displayTime(card.received_at)) +
         (isBoardReview ? detailField('被复核报告 ID', card.reviewed_report_id) : '') +
         detailField('报告 ID', card.report_id) + detailField('最近报告状态', card.stale_in_latest_report ? '此任务未出现在该岗位最近一次报告中' : '当前报告中的任务') +
