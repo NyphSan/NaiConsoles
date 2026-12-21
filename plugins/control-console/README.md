@@ -67,3 +67,23 @@ try {
 - `invalid_coverage` 表示已提供的未覆盖标志不是布尔值。旧报告可省略该标志。其他 `invalid_` 前缀标识缺失或格式不可核对的字段。存在这些问题时返回 `unverified`，已明确未覆盖的任务仍保留 `stale` 和全部原因。
 
 若新执行线程原先汇报过其他验收人的任务，变更诊断会提示 reporting_thread_has_other_acceptor。执行者在其他组有不同验收人时提示 `worker_has_other_acceptor`。保留原登记，按独立授权范围处理发布。只读核对允许同一已配置角色下显式列明多个验收人，会标注 `mixed_acceptors`。合并写入仍被拒绝。请勿为了检查而把两套发布范围写进正在使用的自动发布绑定。
+### 显式维护看板绑定
+
+`board_sync.py` 不会根据新任务自动推断岗位绑定。任务创建后出现
+`board_binding_missing` 时，先核对任务的 `role`、`thread_id`、`worker` 和
+`acceptor`，再用 `maintain_bindings.py` 只向已有的精确岗位/线程绑定追加任务。
+该命令拒绝缺失绑定、重复任务、身份错配和空任务，并以临时文件、`fsync`、
+`os.replace` 原子更新。它不会删除旧任务、覆盖其他绑定或触发任务发布。
+
+```powershell
+python -X utf8 -B plugins/control-console/maintain_bindings.py `
+  --bindings var/config/board-bindings.json `
+  --role "主控" `
+  --thread-id "<existing-thread-id>" `
+  --tasks path/to/exact-tasks.json `
+  --expected-worker "thread:<worker-id>" `
+  --expected-acceptor "thread:<acceptor-id>"
+```
+
+`exact-tasks.json` 必须是明确的 `{task_id, worker, acceptor}` 数组。维护完成后，
+再用 `workflow_board_status` 和原看板读回核对，不能把配置文件写成功当成任务已发布。

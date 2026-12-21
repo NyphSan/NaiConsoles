@@ -71,6 +71,68 @@ def _read_bindings(path: Path) -> list[dict[str, Any]]:
     return out
 
 
+def append_binding_tasks(path: Path, role: str, thread_id: str,
+                         tasks: list[dict[str, str]], *,
+                         expected_worker: str | None = None,
+                         expected_acceptor: str | None = None) -> list[dict[str, Any]]:
+    """Append tasks to one existing explicit binding, preserving its identity.
+
+    This maintenance helper never creates a missing role/thread binding and never
+    changes existing task identities. New tasks must satisfy the same strict
+    worker/acceptor contract before an atomic replacement is made.
+    """
+    current = _read_bindings(path)
+    role, thread_id = role.strip(), thread_id.strip()
+    matches = [item for item in current
+               if item["role"] == role and item["thread_id"] == thread_id]
+    if not matches:
+        raise BoardSyncError("board_binding_not_found")
+    if not isinstance(tasks, list) or not tasks:
+        raise BoardSyncError("board_tasks_invalid")
+    binding = matches[0]
+    existing_ids = {task["task_id"] for task in binding["tasks"]}
+    checked: list[dict[str, str]] = []
+    new_ids: set[str] = set()
+    for task in tasks:
+        if not isinstance(task, dict) or set(task) != {"task_id", "worker", "acceptor"}:
+            raise BoardSyncError("board_task_invalid_shape")
+        values: dict[str, str] = {}
+        for field in ("task_id", "worker", "acceptor"):
+            value = task[field]
+            if not isinstance(value, str) or not value.strip() or len(value) > 256:
+                raise BoardSyncError(f"board_{field}_invalid")
+            values[field] = value.strip()
+        if values["task_id"] in existing_ids or values["task_id"] in new_ids:
+            raise BoardSyncError("board_task_duplicate_or_identity_invalid")
+        if values["worker"] == values["acceptor"]:
+            raise BoardSyncError("board_task_duplicate_or_identity_invalid")
+        if expected_worker is not None and values["worker"] != expected_worker:
+            raise BoardSyncError("board_worker_mismatch")
+        if expected_acceptor is not None and values["acceptor"] != expected_acceptor:
+            raise BoardSyncError("board_acceptor_mismatch")
+        new_ids.add(values["task_id"])
+        checked.append(values)
+    updated = [dict(item, tasks=list(item["tasks"])) for item in current]
+    for item in updated:
+        if item["role"] == role and item["thread_id"] == thread_id:
+            item["tasks"].extend(checked)
+            break
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent), text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump({"schema_version": 1, "bindings": updated}, handle,
+                      ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return updated
+
+
 def _board_state(status: str) -> str:
     return {
         "submitted": "待开始",
