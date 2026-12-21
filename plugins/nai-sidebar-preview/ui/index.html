@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-CN" data-theme="light"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>奈 · 主控机</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23006a62'/%3E%3Cpath d='M8 25V7L24 25V7' stroke='white' stroke-width='4' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
+<!doctype html><html lang="zh-CN" data-theme="dark"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>奈主控台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23006a62'/%3E%3Cpath d='M8 25V7L24 25V7' stroke='white' stroke-width='4' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
 <style>
 :root{color-scheme:light dark;--line:color-mix(in srgb,currentColor 14%,transparent);--accent:light-dark(#006a62,#70deca)}
 body{font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;max-width:980px;margin:auto;padding:clamp(16px,5vw,56px);background:light-dark(#f7f8fa,#151719);color:light-dark(#202934,#e6e9ec)}
@@ -680,7 +680,16 @@ footer{color:var(--q-text-3);border-top:1px solid var(--q-line);padding-top:15px
 <style id="nai-hierarchy-refresh">
 
 /* Nai Consoles information hierarchy · decision-first home */
-#home{display:grid;grid-template-columns:minmax(0,1fr) 282px;grid-template-areas:"lead lead" "hero status" "queue status" "recent recent";gap:14px;align-items:start}
+#home{display:grid;grid-template-columns:minmax(0,1fr) 282px;grid-template-areas:"proposal proposal" "lead lead" "hero status" "queue status" "recent recent";gap:14px;align-items:start}
+#proposalNotice{grid-area:proposal;border:1px solid var(--q-line);border-left:3px solid var(--q-accent);border-radius:var(--q-radius);background:var(--q-surface);padding:13px 16px}
+#proposalNotice[hidden]{display:none}
+#proposalNotice .sectionHead{margin-bottom:8px}
+#proposalNotice h2{font-size:15px;margin:0}
+#proposalNotice p{margin:3px 0 0;color:var(--q-text-2);font-size:12px}
+#proposalList{display:grid;gap:6px}
+#proposalList .proposal-row{display:flex;gap:10px;align-items:baseline;padding-top:7px;border-top:1px solid var(--q-line);font-size:12px}
+#proposalList .proposal-row strong{font-family:var(--font-mono);font-size:11px;overflow-wrap:anywhere}
+#proposalList .proposal-row span{color:var(--q-text-2);overflow-wrap:anywhere}
 #homeLead{grid-area:lead;display:flex;align-items:flex-end;justify-content:space-between;gap:20px;padding:6px 2px 16px;border-bottom:1px solid var(--q-line)}
 #homeLead small{color:var(--q-accent-2);font:600 10px/1.4 var(--font-mono);letter-spacing:.16em}
 #homeLead h2{margin:6px 0 3px;font-size:27px;letter-spacing:-.03em}
@@ -707,36 +716,34 @@ footer{color:var(--q-text-3);border-top:1px solid var(--q-line);padding-top:15px
 #stats strong{font-size:23px;margin:0;order:2}
 #recent{grid-area:recent;margin-top:0}
 #recovery{grid-column:1/-1;grid-row:auto}
-@media(max-width:900px){#home{display:grid;grid-template-columns:1fr;grid-template-areas:"lead" "status" "hero" "queue" "recent"}#statusBlock{padding-top:12px}#stats{grid-template-columns:repeat(4,minmax(0,1fr))}#stats button{min-height:58px;border-right:1px solid var(--q-line);border-bottom:0;display:block}#stats button:last-child{border-right:0}#stats strong{display:block;margin-top:4px}#hero{min-height:220px}}
+@media(max-width:900px){#home{display:grid;grid-template-columns:1fr;grid-template-areas:"proposal" "lead" "status" "hero" "queue" "recent"}#statusBlock{padding-top:12px}#stats{grid-template-columns:repeat(4,minmax(0,1fr))}#stats button{min-height:58px;border-right:1px solid var(--q-line);border-bottom:0;display:block}#stats button:last-child{border-right:0}#stats strong{display:block;margin-top:4px}#hero{min-height:220px}}
 @media(max-width:650px){#homeLead{align-items:flex-start;padding-top:0}#homeLead h2{font-size:23px}#hero{padding:23px 19px}#strip{grid-template-columns:1fr 1fr}#statusBlock>.sectionHead{padding-inline:13px}#stats button{padding:11px 8px;text-align:center}#stats strong{font-size:21px}}
 
 </style>
 <style id="nai-hierarchy-fix">
-#home{grid-template-areas:"recovery recovery" "lead lead" "hero status" "queue status" "recent recent"}
+#home{grid-template-areas:"recovery recovery" "proposal proposal" "lead lead" "hero status" "queue status" "recent recent"}
 #recovery{grid-area:recovery;grid-column:auto;grid-row:auto;margin:0}
 </style>
-<aside aria-hidden="true" class="nai-rail"><b>奈</b><span>主控机</span></aside>
-<header class="nai-header"><h1><span class="brand-name">奈</span><span class="brand-context">主控机</span></h1><nav aria-label="主控机导航"><button data-page="home">流程现场</button><button data-page="list">执行结果</button><button data-page="roles">岗位负责人</button><button data-page="plugins">专业插件</button><button data-page="system">系统诊断</button></nav>
+<aside aria-hidden="true">奈<span>NAI CONSOLES</span></aside>
+<header><h1>奈主控台</h1><nav aria-label="主导航"><button data-page="home">总览</button><button data-page="list">任务</button><button data-page="roles">岗位</button><button data-page="plugins">插件</button><button data-page="system">系统</button></nav>
 <button id="theme" aria-label="切换昼夜主题">昼 / 夜</button><button id="actions">本机管理 ↗</button></header>
 <main><div class="line"><select id="project" aria-label="任务项目"><option value="">全部项目</option></select>
 <span id="status" role="status">正在连接本机服务…</span><button id="refresh">刷新</button></div>
-<div id="home">
-<button id="recovery" hidden><span>待恢复 · 先核对上次执行记录</span><strong id="recoveryCount"></strong></button>
-<section id="homeLead" class="control-lead"><div class="lead-copy"><small class="eyebrow"><span class="eyebrow-mark">奈</span> 主控机 · 流程现场</small><h2 id="homeLeadTitle">奈 · 主控机</h2><p id="homeLeadHint">把目标整理成岗位、工作流和可交接的下一步。</p></div><div class="lead-side"><span class="lead-caption">当前观察</span><span id="homeLeadMark">LIVE</span><small>任务数据只读 · 结果不代替验收</small></div></section>
-<section id="hero" class="focus-panel"><div class="focus-main"><small id="priority">当前重点</small><div id="heroTitle">正在读取当前协作现场</div><p id="heroSub">奈正在核对项目、岗位和下一次交接。</p><button class="ink" id="focusOpen" hidden>打开当前事项 ↗</button></div><div id="heroInfo" class="focus-facts"></div></section>
-<section id="flowMap" class="flow-map"><div class="sectionHead"><div><small class="eyebrow">奈的工作方式</small><h2>从需求到交付</h2><small>这里呈现主导 agent 如何组织工作，运行状态以项目和岗位数据为准。</small></div><span class="static-note">流程骨架</span></div><ol class="flow-steps" aria-label="主控机工作流骨架"><li class="flow-step is-first"><span>01</span><div><b>需求分析</b><small>目标、约束、未知</small></div></li><li class="flow-step"><span>02</span><div><b>岗位编制</b><small>负责人、skill、MCP</small></div></li><li class="flow-step"><span>03</span><div><b>工作流</b><small>顺序、并行、交接</small></div></li><li class="flow-step"><span>04</span><div><b>单元任务</b><small>岗位内部拆解</small></div></li><li class="flow-step"><span>05</span><div><b>交付验收</b><small>结果、复核、攻坚</small></div></li></ol></section>
-<section id="handoffPanel" class="handoff-panel"><div class="sectionHead"><div><small class="eyebrow">调度视线</small><h2>看交接，不只看任务</h2></div><span class="static-note">主控机提示</span></div><div class="handoff-grid"><div class="handoff-item"><span>全局主导</span><strong>奈 · 主控机</strong><small>负责理解目标、选择路径和整合结果</small></div><div class="handoff-item"><span>岗位负责人</span><strong>各专业岗位</strong><small>负责完整模块，并管理自己的子 agent</small></div><div class="handoff-item"><span>异常去向</span><strong>攻坚任务</strong><small>普通单元任务遇到意外时保留证据并升级</small></div></div></section>
-<section id="queueBlock" class="live-section"><div class="sectionHead"><div><small class="eyebrow">运行数据</small><h2>当前岗位与任务</h2><small id="queueHint">按优先级显示需要关注的工作。</small></div><button id="queueAll">进入执行结果 ↗</button></div><div id="strip" role="group" aria-label="当前岗位与任务，左右方向键切换"></div></section>
-<section id="statusBlock" class="result-section"><div class="sectionHead"><div><small class="eyebrow">只读摘要</small><h2>执行结果</h2><small>状态来自当前工作库，未代替岗位验收。</small></div></div><div id="stats"></div></section>
-<section id="recent" class="recent-section" aria-labelledby="recentTitle"><div class="sectionHead"><div><small class="eyebrow">回看现场</small><h2 id="recentTitle">最近交接与验收</h2><small>辅助回溯 · 最近系统记录</small></div></div><div id="activity"></div></section></div>
+<div id="home"><button id="recovery" hidden><span>待恢复 · 先核对上次执行记录</span><strong id="recoveryCount"></strong></button><section id="proposalNotice" hidden aria-live="polite"><div class="sectionHead"><div><h2>岗位新提案</h2><p id="proposalHint">岗位发现了新的功能、Bug 或优化需求，等待主责确认。</p></div><span>待确认</span></div><div id="proposalList"></div></section><section id="homeLead"><div><small>主控台 · 总览</small><h2 id="homeLeadTitle">正在读取</h2><p id="homeLeadHint">正在核对需要你介入的事项。</p></div><span id="homeLeadMark">LIVE</span></section><section id="hero"><div><small id="priority">优先事项</small><div id="heroTitle">正在读取</div><p id="heroSub">正在读取当前最需要处理的任务。</p><button class="ink" id="focusOpen" hidden>查看详情 ↗</button></div><div id="heroInfo"></div></section><section id="queueBlock"><div class="sectionHead"><div><h2>待处理队列</h2><small id="queueHint">按优先级显示需要你关注的任务。</small></div><button id="queueAll">查看全部任务 ↗</button></div><div id="strip" role="group" aria-label="待处理队列，左右方向键切换"></div></section><section id="statusBlock"><div class="sectionHead"><div><h2>状态分布</h2><small>只看当前工作库的汇总。</small></div></div><div id="stats"></div></section><section id="recent" aria-labelledby="recentTitle"><h2 id="recentTitle">最近交付与验收</h2><small>辅助回溯 · 最近 5 条系统记录</small><div id="activity"></div></section></div>
 <div id="list" hidden><form id="filters"><input id="q" type="search" maxlength="160" placeholder="任务 ID 或负责人" aria-label="搜索任务 ID 或负责人"><input id="worker" maxlength="160" placeholder="精确匹配负责人" aria-label="精确匹配负责人"><select id="state" aria-label="工作流状态"><option value="">全部状态</option></select><button>查询</button><button type="reset" title="清除任务筛选，保留当前项目" aria-label="清除任务筛选，保留当前项目">清除</button></form>
 <div id="draftFilters" hidden><span role="status" id="draftHint"></span> <button id="undoFilters">撤回修改</button></div>
-<h2 id="count" tabindex="-1" aria-describedby="range">执行结果</h2><div id="views" role="group" aria-label="任务视图"><button id="showList" aria-pressed="true">列表</button><button id="showCards" aria-pressed="false">看板</button></div>
+<h2 id="count" tabindex="-1" aria-describedby="range">工作流任务</h2><div id="views" role="group" aria-label="任务视图"><button id="showList" aria-pressed="true">列表</button><button id="showCards" aria-pressed="false">看板</button></div>
 <section id="tasks"></section>
 <div id="cards" hidden><p id="pageScope"></p><small id="moveStatus" role="status"></small><div id="laneSwitch" role="group" aria-label="切换本页状态列"></div><section hidden id="uncertain"></section><div id="lanes" tabindex="0" aria-label="按状态分组的本页任务"></div></div>
 <div class="line"><button id="prev" disabled>上一页</button><small id="range" role="status"></small><button id="next" disabled>下一页</button></div>
-</div><div id="roles" hidden><h2>岗位负责人</h2><p>这里呈现岗位负责人回报的项目关系与结果。QQ 成长记录属于 QQ 环境，不在主控机内验收表达。</p><div id="reports"></div></div>
-<div id="plugins" hidden><section class="plugin-hero"><div><small class="eyebrow">专业插件 · 领域工作流</small><h2>美术审核</h2><p>美术审核平台保留自己的专业流程。奈主控机只呈现它在项目中的位置、集合状态和下一步入口。</p></div><span id="artState" role="status">待连接</span></section><section class="plugin-boundary"><strong>原审核台负责逐图审核、主美 ACCEPT 和最终 Pass。</strong><span>主控机负责把美术审核接入项目流程，不复制审核逻辑。</span></section><p id="artGuide">按集合打开原审核台。主美审核与最终确认分开记录。</p><div id="artSets"></div><div id="artJump" hidden><div class="line"><button class="ink" id="artHome">打开原审核台 ↗</button><small>若宿主未打开，请复制下方地址</small></div><input id="artURL" aria-label="本机审核地址" readonly></div><p class="growth-boundary">QQ 成长属于 QQ 环境中的表达学习，不混入主控机的工作流与任务验收。</p></div>
+</div><div id="roles" hidden><h2>岗位报告</h2><p>全局报告 · 不随任务项目筛选，未报告不代表离线。</p><div id="reports"></div></div>
+<div id="plugins" hidden>
+<div class="line"><h2>美术审核</h2><span id="artState" role="status">待连接</span></div>
+<p id="artGuide">按集合打开原审核台。主美审核与最终确认分开记录。</p>
+<div id="artSets"></div>
+<div id="artJump" hidden><div class="line"><button class="ink" id="artHome">打开审核台 ↗</button><small>若宿主未打开，请复制下方地址</small></div>
+<input id="artURL" aria-label="本机审核地址" readonly></div>
+</div>
 <div id="system" hidden><h2>系统诊断</h2><section id="diagnostics"></section>
 <details><summary>分享脱敏诊断</summary>
 <small>只复制下方文字。排除任务、项目、账户、路径和错误原文。</small>
@@ -746,37 +753,6 @@ footer{color:var(--q-text-3);border-top:1px solid var(--q-line);padding-top:15px
 <dialog id="detail" aria-labelledby="heading"><header><button id="close" autofocus><span>← 返回</span><b>关闭</b></button><button id="copyTask" disabled>复制 ID</button><button id="reloadDetail">重新读取</button></header><strong id="heading">任务详情</strong>
 <button hidden id="parentTask">← 返回上级任务</button><div id="fields"></div><h2>操作历史</h2><div id="events"></div><button hidden id="older">更早记录</button></dialog>
 <footer>只读概览 · 刷新不会派发或恢复任务　<a id="board" hidden href="/index.html">打开协作看板 ↗</a></footer>
-
-<style id="nai-flow-refresh">
-:root{
-  --bg-outer:#eee9e1;--bg-canvas:#fbfaf7;--bg-surface:#f3f0e9;--bg-elevated:#fffdf9;
-  --text-primary:#25231f;--text-secondary:#6c665d;--text-muted:#8c857b;
-  --line-soft:#ddd6cc;--line-strong:#b9afa2;--ink:#25231f;--signal:#c85b46;
-  --signal-soft:#f6e2dc;--sage:#66836c;--sage-soft:#e7efe7;--gold:#aa7a38;--gold-soft:#f6edda;
-  --shadow:0 14px 36px rgba(57,45,34,.08);--font-serif:"Georgia","STSong","Songti SC","SimSun",serif;
-}
-[data-theme="dark"]{--bg-outer:#171613;--bg-canvas:#201f1b;--bg-surface:#292721;--bg-elevated:#302e28;--text-primary:#f4efe7;--text-secondary:#c7bfb3;--text-muted:#9d958a;--line-soft:#484238;--line-strong:#6e6559;--ink:#f4efe7;--signal:#e58b76;--signal-soft:#4a2925;--sage:#9abd9e;--sage-soft:#24342a;--gold:#dfbb78;--gold-soft:#403523;--shadow:0 16px 42px rgba(0,0,0,.28)}
-*{box-sizing:border-box}html{color-scheme:light}html[data-theme="dark"]{color-scheme:dark}
-body{background:var(--bg-outer);color:var(--text-primary);font-family:var(--font-sans);padding-left:74px;letter-spacing:.005em}
-.nai-rail{width:74px;background:var(--bg-canvas);border-right:1px solid var(--line-soft);padding-top:28px;color:var(--ink);font-family:var(--font-serif);font-weight:400;box-shadow:none}
-.nai-rail b{font-size:28px;font-weight:500;display:block}.nai-rail span{font:10px var(--font-mono);letter-spacing:.16em;color:var(--text-muted);writing-mode:vertical-rl;margin:34px auto}
-.nai-header{background:var(--bg-canvas);border-bottom:1px solid var(--line-soft);padding:18px clamp(22px,4vw,64px);min-height:82px;align-items:center}
-.nai-header h1{display:flex;align-items:baseline;gap:10px;margin:0;color:var(--ink)}.brand-name{font:500 34px var(--font-serif)}.brand-context{font:13px var(--font-sans);color:var(--text-muted);letter-spacing:.12em}
-.nai-header nav{gap:4px;background:transparent;border:0;box-shadow:none}.nai-header nav button{font:14px var(--font-sans);padding:8px 12px;color:var(--text-secondary);border-radius:20px;border:1px solid transparent}.nai-header nav button:hover{background:var(--bg-surface);color:var(--text-primary)}.nai-header nav button[aria-current="page"]{background:var(--signal-soft);color:var(--signal);font-weight:700;border-color:transparent}
-#theme,#actions{border:1px solid var(--line-soft);background:var(--bg-canvas);color:var(--text-secondary);border-radius:18px;padding:8px 14px;font:12px var(--font-sans)}#actions{background:var(--ink);color:var(--bg-canvas);border-color:var(--ink)}
-body>main{max-width:1540px;padding:18px clamp(22px,4vw,64px) 54px}.line{border-color:var(--line-soft)}main>.line{border-bottom:1px solid var(--line-soft);padding:10px 0;margin-bottom:18px;color:var(--text-muted)}main>.line select{border:0;background:transparent;padding-left:0;font-weight:600;color:var(--text-secondary)}main>.line button{border:1px solid var(--line-soft);border-radius:18px;padding:6px 12px}
-#home{display:block}.control-lead{display:flex;justify-content:space-between;gap:28px;align-items:flex-end;padding:34px 0 26px;border-bottom:1px solid var(--line-strong)}.eyebrow{display:block;color:var(--signal);font:600 11px var(--font-sans);letter-spacing:.14em;text-transform:uppercase}.eyebrow-mark{display:inline-grid;place-items:center;width:20px;height:20px;border:1px solid currentColor;border-radius:50%;margin-right:5px;font:14px var(--font-serif);letter-spacing:0;text-transform:none}.control-lead h2{font:500 clamp(30px,4vw,54px) var(--font-serif);letter-spacing:-.04em;margin:10px 0 8px}.control-lead p{color:var(--text-secondary);font-size:15px;margin:0;max-width:720px}.lead-side{display:grid;gap:6px;justify-items:end;color:var(--text-muted);font-size:12px}.lead-side #homeLeadMark{display:inline-flex;padding:5px 10px;border-radius:14px;background:var(--sage-soft);color:var(--sage);font-weight:700;letter-spacing:.08em}
-.focus-panel{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.7fr);gap:36px;padding:34px 0 38px;border-bottom:1px solid var(--line-strong);background:linear-gradient(105deg,transparent 0 52%,var(--bg-surface) 52%);}.focus-main{padding-right:24px}.focus-main #priority{color:var(--signal);font-weight:700;letter-spacing:.08em;font-size:12px}.focus-main #heroTitle{font:500 clamp(32px,5vw,68px)/1.12 var(--font-serif);letter-spacing:-.045em;margin:12px 0 14px;max-width:900px}.focus-main #heroSub{font-size:16px;line-height:1.8;color:var(--text-secondary);max-width:780px}.focus-main .ink{background:var(--signal);color:#fff;border:0;border-radius:24px;padding:12px 18px;margin-top:14px}.focus-facts{border-left:1px solid var(--line-strong);padding-left:26px;align-self:stretch;display:flex;flex-direction:column;justify-content:center}.focus-facts .line{padding:10px 0}.focus-facts .line span{color:var(--text-muted)}.focus-facts .line b{color:var(--text-primary);font-weight:650}
-.sectionHead{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;padding-bottom:14px}.sectionHead h2{font:500 28px var(--font-serif);margin:6px 0 4px;letter-spacing:-.02em}.sectionHead small{color:var(--text-secondary)}.static-note{padding:5px 10px;border:1px solid var(--line-soft);border-radius:14px;color:var(--text-muted);font-size:11px;white-space:nowrap}
-.flow-map,.handoff-panel,.live-section,.result-section,.recent-section{padding:30px 0;border-bottom:1px solid var(--line-soft)}.flow-steps{list-style:none;padding:0;margin:10px 0 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--line-strong);border-bottom:1px solid var(--line-strong)}.flow-step{position:relative;min-height:118px;padding:18px 18px 16px 58px;border-right:1px solid var(--line-soft);background:var(--bg-canvas)}.flow-step:last-child{border-right:0}.flow-step>span{position:absolute;left:18px;top:18px;color:var(--signal);font:500 16px var(--font-serif)}.flow-step b{display:block;font:600 16px var(--font-sans);margin-bottom:8px}.flow-step small{color:var(--text-secondary);line-height:1.5}.flow-step.is-first{background:var(--signal-soft)}
-.handoff-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line-strong);border-bottom:1px solid var(--line-strong)}.handoff-item{padding:20px 22px;border-right:1px solid var(--line-soft)}.handoff-item:last-child{border-right:0}.handoff-item span{display:block;color:var(--signal);font-size:12px;margin-bottom:10px}.handoff-item strong{display:block;font:500 22px var(--font-serif);margin-bottom:8px}.handoff-item small{display:block;color:var(--text-secondary);line-height:1.6}
-#queueBlock .sectionHead{margin-bottom:4px}#queueAll{border:1px solid var(--line-soft);background:transparent;border-radius:20px;padding:8px 14px;color:var(--text-secondary)}#strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}#strip button{min-height:104px;border:1px solid var(--line-soft);background:var(--bg-canvas);border-radius:8px;text-align:left;padding:16px;transition:transform .15s ease,background .15s ease,border-color .15s ease}#strip button:hover{background:var(--bg-surface);transform:translateY(-2px)}#strip button[aria-pressed="true"]{border-color:var(--signal);background:var(--signal-soft);box-shadow:inset 4px 0 0 var(--signal)}#strip strong{display:block;font:14px var(--font-sans);color:var(--text-primary);margin-top:8px}
-#stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;background:transparent;color:var(--text-primary);padding:0;margin-top:4px}#stats button{background:var(--bg-canvas);color:var(--text-primary);border:1px solid var(--line-soft);border-radius:8px;padding:16px;text-align:left}#stats button:hover{background:var(--bg-surface);border-color:var(--line-strong)}#stats strong{font:500 32px var(--font-serif);display:block;margin-top:8px}
-#activity{display:grid;gap:0;border-top:1px solid var(--line-strong)}#activity>button{display:grid;grid-template-columns:minmax(140px,.6fr) 1fr auto;gap:18px;align-items:center;text-align:left;border:0;border-bottom:1px solid var(--line-soft);background:transparent;padding:15px 2px;color:var(--text-primary)}#activity>button:hover{background:var(--bg-surface)}#activity strong{font-weight:650}#activity span{color:var(--signal)}#activity small{color:var(--text-muted)}
-#list,#roles,#plugins,#system{padding-top:22px}#list>h2,#roles>h2,#system>h2{font:500 34px var(--font-serif)}#reports section,#artSets section{background:var(--bg-canvas);border:1px solid var(--line-soft);border-radius:8px;padding:18px;margin:12px 0;box-shadow:none}#reports h3{font:500 22px var(--font-serif)}.plugin-hero{display:flex;justify-content:space-between;gap:24px;align-items:flex-end;padding:34px 0;border-bottom:1px solid var(--line-strong)}.plugin-hero h2{font:500 42px var(--font-serif);margin:8px 0}.plugin-hero p{color:var(--text-secondary);max-width:720px}.plugin-hero #artState{padding:6px 12px;border-radius:16px;background:var(--sage-soft);color:var(--sage)}.plugin-boundary{display:flex;justify-content:space-between;gap:20px;padding:16px 18px;background:var(--gold-soft);color:var(--text-secondary);margin:22px 0}.plugin-boundary strong{color:var(--text-primary)}.growth-boundary{border-top:1px dashed var(--line-soft);padding-top:16px;color:var(--text-muted);font-size:12px}
-@media(max-width:900px){body{padding-left:0}.nai-rail{display:none}.nai-header{display:block}.nai-header h1{margin-bottom:12px}.nai-header nav{display:flex;overflow:auto}.focus-panel{grid-template-columns:1fr;background:transparent}.focus-facts{border-left:0;border-top:1px solid var(--line-soft);padding:18px 0 0}.flow-steps{grid-template-columns:1fr 1fr}.flow-step:nth-child(2n){border-right:0;border-bottom:1px solid var(--line-soft)}.handoff-grid{grid-template-columns:1fr}.handoff-item{border-right:0;border-bottom:1px solid var(--line-soft)}#strip,#stats{grid-template-columns:1fr 1fr}.control-lead{align-items:flex-start}.lead-side{justify-items:start}}
-@media(max-width:560px){body>main{padding:12px 16px 42px}.nai-header{padding:16px}.nai-header nav button{padding:8px 10px}.control-lead{display:block}.lead-side{margin-top:18px}.focus-main #heroTitle{font-size:38px}.flow-steps{grid-template-columns:1fr}.flow-step{border-right:0;border-bottom:1px solid var(--line-soft)}#strip,#stats{grid-template-columns:1fr}#activity>button{grid-template-columns:1fr;gap:4px}.plugin-hero{display:block}.plugin-hero #artState{display:inline-block;margin-top:16px}.plugin-boundary{display:block}.plugin-boundary span{display:block;margin-top:8px}}
-</style>
 <script>
 const el=id=>document.getElementById(id), embedded=parent!==window;
 let pending=0,timer,readyTimer,lastQuery={},lastRead='',appReady=false,query={limit:25,offset:0};
@@ -1026,18 +1002,32 @@ el('copyDiagnostics').onclick=async()=>{
 };
 function workspace(d){
  diagnosticSummary(d,d.health==='degraded'?'部分可用':!d.distribution?'版本不兼容':'上次读取成功');
- const issues=d.issues||{},focus=d.focus||d.tasks||[],counts=d.distribution||{};
+ const issues=d.issues||{},focus=d.focus||d.tasks||[],counts=d.distribution||{},proposals=Array.isArray(d.proposals)?d.proposals:[];
  const actionable=(counts.recovery_required||0)+(counts.blocked||0)+(counts.result||0);
- el('homeLeadTitle').textContent=actionable?'奈 · 主控机 · '+actionable+' 项需要推进':'奈 · 主控机 · 当前无阻塞';
- el('homeLeadHint').textContent=actionable?'奈正在把异常和待验收事项抬到前台。':'奈正在维护岗位、工作流与下一次交接。';
- el('queueHint').textContent=focus.length?'优先级按受阻、待恢复、待验收排列':'暂无需要优先处理的任务。';
+ el('homeLeadTitle').textContent=actionable?'有 '+actionable+' 项需要你介入':proposals.length?'有 '+proposals.length+' 项岗位提案待确认':'当前没有待处理事项';
+ el('homeLeadHint').textContent=actionable?'先处理受阻与待恢复，再核对待验收交付。':proposals.length?'岗位已经提出新的工作，等待主责确认后进入派送。':'可以查看进行中的任务和最近回执。';
+ el('queueHint').textContent=focus.length?'优先级按受阻、待恢复、待验收排列':proposals.length?'有岗位提案待主责确认。':'暂无需要优先处理的任务。';
  el('diagnostics').replaceChildren();
  row('diagnostics','本机服务',!d.distribution&&!issues.workflow?'旧版服务仍在运行，请完全退出并重开桌面端':d.health==='degraded'?'部分可用':'上次读取成功');
  row('diagnostics','本机服务版本',d.host_version||'未提供');
  row('diagnostics','工作库',issues.workflow||('共 '+d.total+' 条'));
  row('diagnostics','项目关联',issues.workflow?'未核实':issues.projects||'可读取');
  row('diagnostics','岗位',issues.board||('已配置 '+d.role_count+' 个'));
+ row('diagnostics','岗位提案',issues.workflow?'未核实':proposals.length+' 项待确认');
  row('diagnostics','数据读取时间',dateOf(d.observed_at));
+ const proposalNotice=el('proposalNotice'),proposalList=el('proposalList');
+ proposalList.replaceChildren();
+ proposalNotice.hidden=!proposals.length||!!issues.workflow;
+ if(proposals.length&&!issues.workflow){
+  el('proposalHint').textContent='这些提案还没有变成可执行任务，主责确认后才会进入正常派送。';
+  for(const proposal of proposals){
+   const rowEl=document.createElement('div'),id=document.createElement('strong'),summary=document.createElement('span');
+   rowEl.className='proposal-row';
+   id.textContent=proposal.task_id||proposal.proposal_id;
+   summary.textContent=[proposal.proposal_type||'需求',proposal.priority||'normal',proposal.goal||'等待主责查看'].join(' · ');
+   rowEl.append(id,summary);proposalList.append(rowEl);
+  }
+ }
  const feed=el('activity');
  feed.replaceChildren();
  if(!Array.isArray(d.activity))row('activity','交付记录暂不可用');

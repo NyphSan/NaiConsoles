@@ -231,6 +231,45 @@ def report_summary(roles,progress,db):
     return summaries
 
 
+def proposal_summary(db):
+    """Expose only safe, reviewable fields for role-originated proposals."""
+    if db is None:
+        return []
+    try:
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_task_proposals'")}
+        if "workflow_task_proposals" not in tables:
+            return []
+        rows = db.execute("""
+            SELECT proposal_id, proposer, proposal_type, priority, payload, created_at, updated_at
+            FROM workflow_task_proposals
+            WHERE status='proposed'
+            ORDER BY updated_at DESC, proposal_id
+            LIMIT 50
+        """).fetchall()
+    except sqlite3.Error:
+        return []
+    result = []
+    for row in rows:
+        try:
+            payload = json.loads(row[4])
+            spec = payload.get("package_spec", {}) if isinstance(payload, dict) else {}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload, spec = {}, {}
+        result.append({
+            "proposal_id": row[0],
+            "proposer": row[1],
+            "proposal_type": row[2],
+            "priority": row[3],
+            "task_id": payload.get("task_id"),
+            "goal": spec.get("goal"),
+            "next_action": spec.get("next_action"),
+            "created_at": row[5],
+            "updated_at": row[6],
+        })
+    return result
+
+
 def identity():
     return dict(product="NaiConsoles", schema_version=1, host_version=HOST_VERSION, instance=INSTANCE,
                   installation=hashlib.sha256(os.path.normcase(str(HOME)).encode()).hexdigest())
@@ -269,10 +308,13 @@ def overview(**filters):
     except board_errors:
         result["issues"]["board"] = "岗位报告不可读，请检查岗位配置与报告格式"
     conn=None
+    result.update(proposals=[], proposal_count=0)
     try:
         try:
             conn=sqlite3.connect(database_uri(),uri=True,timeout=1)
             result.update(public_snapshot(_connection=conn,**filters))
+            result["proposals"] = proposal_summary(conn)
+            result["proposal_count"] = len(result["proposals"])
             if result["project_issue"]:
                 result["issues"]["projects"]=result["project_issue"]
         except (sqlite3.Error, OSError, ValueError, AttributeError):
