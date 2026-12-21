@@ -48,6 +48,29 @@ class HeartbeatPolicyTests(unittest.TestCase):
             save_policy(root, enabled=True, actor="test-owner")
             self.assertEqual(choose_tick_action(load_policy(root), [])["action"], "optimization_review")
 
+    def test_result_waiting_acceptance_does_not_block_executable_task(self):
+        with tempfile.TemporaryDirectory() as root:
+            save_policy(root, enabled=True, actor="test-owner")
+            result = choose_tick_action(load_policy(root), [
+                {"task_id": "DONE", "status": "result"},
+                {"task_id": "WORK", "status": "running"},
+            ])
+            self.assertEqual(result["action"], "board_task")
+            self.assertEqual(result["task_id"], "WORK")
+
+    def test_only_result_tasks_go_to_optimization_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            save_policy(root, enabled=True, actor="test-owner")
+            result = choose_tick_action(load_policy(root), [
+                {"task_id": "DONE-1", "status": "result"},
+                {"task_id": "DONE-2", "status": "result"},
+            ])
+            self.assertEqual(result, {
+                "action": "optimization_review",
+                "reason": "no_executable_board_task",
+                "review_pending_count": 2,
+            })
+
 
 if __name__ == "__main__":
     unittest.main()

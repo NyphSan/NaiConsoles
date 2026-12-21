@@ -20,6 +20,8 @@ MIN_INTERVAL_SECONDS = 60
 MAX_INTERVAL_SECONDS = 24 * 60 * 60
 DEFAULT_INTERVAL_SECONDS = 600
 POLICY_VERSION = 1
+EXECUTABLE_STATUSES = frozenset({"submitted", "ready", "running", "blocked"})
+REVIEW_PENDING_STATUSES = frozenset({"result"})
 
 
 class HeartbeatPolicyError(ValueError):
@@ -115,14 +117,23 @@ def choose_tick_action(policy: HeartbeatPolicy, tasks: list[Mapping[str, Any]]) 
     if not policy.enabled:
         return {"action": "disabled", "reason": "heartbeat_disabled"}
     candidates = []
+    review_pending_count = 0
     for task in tasks:
         if not isinstance(task, Mapping):
             continue
         task_id = task.get("task_id")
         status = task.get("status")
-        if isinstance(task_id, str) and task_id.strip() and status in {"submitted", "ready", "running", "blocked", "result"}:
+        if not (isinstance(task_id, str) and task_id.strip()):
+            continue
+        if status in REVIEW_PENDING_STATUSES:
+            review_pending_count += 1
+            continue
+        if status in EXECUTABLE_STATUSES:
             candidates.append(task)
     if candidates:
         chosen = candidates[0]
         return {"action": "board_task", "task_id": chosen["task_id"], "status": chosen.get("status")}
-    return {"action": "optimization_review", "reason": "no_executable_board_task"}
+    decision = {"action": "optimization_review", "reason": "no_executable_board_task"}
+    if review_pending_count:
+        decision["review_pending_count"] = review_pending_count
+    return decision
