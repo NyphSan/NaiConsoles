@@ -36,12 +36,13 @@ class HeartbeatPolicyTests(unittest.TestCase):
             with self.assertRaises(HeartbeatPolicyError):
                 save_policy(root, interval_seconds=86401)
 
-    def test_board_task_has_priority(self):
+    def test_all_board_tasks_have_priority(self):
         with tempfile.TemporaryDirectory() as root:
             save_policy(root, enabled=True, actor="test-owner")
             result = choose_tick_action(load_policy(root), [{"task_id": "A", "status": "submitted"}])
-            self.assertEqual(result["action"], "board_task")
-            self.assertEqual(result["task_id"], "A")
+            self.assertEqual(result["action"], "board_tasks")
+            self.assertEqual(result["task_ids"], ["A"])
+            self.assertEqual(result["count"], 1)
 
     def test_empty_board_enters_optimization_review(self):
         with tempfile.TemporaryDirectory() as root:
@@ -55,8 +56,8 @@ class HeartbeatPolicyTests(unittest.TestCase):
                 {"task_id": "DONE", "status": "result"},
                 {"task_id": "WORK", "status": "running"},
             ])
-            self.assertEqual(result["action"], "board_task")
-            self.assertEqual(result["task_id"], "WORK")
+            self.assertEqual(result["action"], "board_tasks")
+            self.assertEqual(result["task_ids"], ["WORK"])
 
     def test_only_result_tasks_go_to_optimization_review(self):
         with tempfile.TemporaryDirectory() as root:
@@ -78,8 +79,20 @@ class HeartbeatPolicyTests(unittest.TestCase):
                 {"task_id": "CTRL-HEARTBEAT-POLICY", "status": "running", "goal": "实现心跳设置"},
                 {"task_id": "SCL-WORK", "status": "ready", "goal": "推进关卡交互"},
             ])
-            self.assertEqual(result["action"], "board_task")
-            self.assertEqual(result["task_id"], "SCL-WORK")
+            self.assertEqual(result["action"], "board_tasks")
+            self.assertEqual(result["task_ids"], ["SCL-WORK"])
+
+    def test_multiple_roles_are_returned_together(self):
+        with tempfile.TemporaryDirectory() as root:
+            save_policy(root, enabled=True, actor="test-owner")
+            result = choose_tick_action(load_policy(root), [
+                {"task_id": "ART", "status": "running"},
+                {"task_id": "SCL", "status": "submitted"},
+                {"task_id": "NAI", "status": "blocked"},
+            ])
+            self.assertEqual(result["action"], "board_tasks")
+            self.assertEqual(result["task_ids"], ["ART", "SCL", "NAI"])
+            self.assertEqual(result["count"], 3)
 
     def test_only_heartbeat_maintenance_card_enters_optimization(self):
         with tempfile.TemporaryDirectory() as root:

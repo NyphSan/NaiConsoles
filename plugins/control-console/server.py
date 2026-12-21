@@ -499,16 +499,25 @@ class ControlConsole:
             raise SafeInputError(exc.args[0]) from None
 
     def heartbeat_tick(self, args: dict[str, Any]) -> dict[str, Any]:
-        """Read policy and choose board work before an optimization review."""
+        """Run one enabled heartbeat tick and fan out every eligible handoff."""
         module = _load_module('control_console_heartbeat_policy', Path(__file__).with_name('heartbeat_policy.py'))
         try:
             policy = module.load_policy(self.project_root)
             board = self.workflow.list_board(limit=500)
             tasks = board.get('tasks', []) if isinstance(board, dict) else []
             decision = module.choose_tick_action(policy, tasks if isinstance(tasks, list) else [])
+            dispatch = {"state": "not_run", "results": []}
+            if policy.enabled and decision.get("action") == "board_tasks":
+                try:
+                    dispatch = self.thread_dispatch.dispatch_pending(self.workflow, "heartbeat")
+                except DispatchError as exc:
+                    dispatch = {"state": "configuration_error", "reason": str(exc), "results": []}
+                except Exception:
+                    dispatch = {"state": "unavailable", "reason": "heartbeat_dispatch_unavailable", "results": []}
             return {"policy": policy.to_dict(), "decision": decision,
+                    "dispatch": dispatch,
                     "task_count": len(tasks) if isinstance(tasks, list) else 0,
-                    "executed": False}
+                    "executed": bool(dispatch.get("results"))}
         except module.HeartbeatPolicyError as exc:
             raise SafeInputError(exc.args[0]) from None
 
@@ -533,7 +542,7 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "start", "stop"]}, "resume_stopped": {"type": "boolean", "default": False}}, "additionalProperties": False}},
     {"name": "heartbeat_policy", "description": "读取或修改用户控制的自主推进心跳设置；默认关闭。set只修改启用开关和唤醒间隔，不启动后台进程。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["get", "set"], "default": "get"}, "enabled": {"type": "boolean"}, "interval_seconds": {"type": "integer", "minimum": 60, "maximum": 86400}, "actor": {"type": "string", "minLength": 1}}, "additionalProperties": False}},
-    {"name": "heartbeat_tick", "description": "按当前策略读取完整任务看板并决定优先推进看板任务，空看板才返回optimization_review；只选择，不执行任务。",
+    {"name": "heartbeat_tick", "description": "按当前策略读取完整任务看板；有可执行任务时向全部已绑定岗位派送，空看板才返回optimization_review。",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "workflow_submit", "description": "提交一个位于项目授权根内的工作包元数据。Actor是本地断言，不是认证。",
      "inputSchema": {"type": "object", "properties": {"contract": {"type": "object", "properties": {

@@ -104,8 +104,9 @@ python -X utf8 -B plugins/control-console/maintain_bindings.py `
 {"action":"set","enabled":false,"actor":"local-owner"}
 ```
 
-`heartbeat_tick` 只读取当前策略和完整任务看板，优先返回一个可执行的看板任务；
-看板没有可执行任务时才返回 `optimization_review`。它只做选择，不启动模型、
-不派发任务、不修改任务状态。真正的执行、失败记录和验收仍沿现有 Workflow 状态机。
+`heartbeat_tick` 读取当前策略和完整任务看板，返回全部可执行任务，并向显式绑定的岗位批量派送；
+看板没有可执行任务时才返回 `optimization_review`。它不会创建新线程或越过白名单，
+派送结果仍需按真实线程的 claim/start/progress 核验，`queued` 不是执行证明。真正的执行、
+失败记录和验收仍沿现有 Workflow 状态机。
 其中 `submitted`、`ready`、`running`、`blocked` 属于可继续处理的状态，`result` 表示结果已经提交、
 只等待独立验收，不会阻塞心跳去推进其他可执行任务。只有看板没有这些可执行状态时，才会进入优化检查。

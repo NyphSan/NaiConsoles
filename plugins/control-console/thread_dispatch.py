@@ -60,9 +60,7 @@ class ThreadDispatch:
 
     def dispatch_pending(self, workflow: Any, actor: str, *, changed_task_id: str | None = None) -> dict[str, Any]:
         bindings = self.bindings()
-        if not bindings:
-            return {"state": "unconfigured", "reason": "dispatch_allowlist_empty", "results": []}
-        chosen: tuple[dict[str, Any], str] | None = None
+        selected: list[tuple[dict[str, Any], list[str]]] = []
         for binding in bindings:
             handoffs = workflow.list_handoffs(state="pending", recipient=binding["recipient"],
                                                limit=100, task_ids=binding["task_ids"])
@@ -72,14 +70,12 @@ class ThreadDispatch:
             eligible = [item for item in handoffs if item.get("kind") in {"ready", "blocked", "result"}
                         and item.get("task_id") in allowed]
             if eligible:
-                chosen = (binding, eligible[0]["task_id"])
-                break
-        if chosen is None:
+                selected.append((binding, [item["task_id"] for item in eligible]))
+        if not selected:
             return {"state": "idle", "results": []}
-        selected_binding, selected_task = chosen
-        row = selected_binding
-        normalized = []
-        for row in (row,):
+        normalized_bindings = []
+        for selected_binding, selected_tasks in selected:
+            row = selected_binding
             cwd = Path(row["cwd"]).resolve(strict=True)
             authority = Path(row["authority_ref"]).resolve(strict=True)
             try:
@@ -89,7 +85,8 @@ class ThreadDispatch:
                 raise DispatchError("dispatch_binding_outside_project") from None
             if cwd != self.root or not authority.is_file():
                 raise DispatchError("dispatch_binding_invalid_target")
-            normalized.append({**row, "cwd": str(cwd), "authority_ref": str(authority)})
+            normalized_bindings.append({**row, "cwd": str(cwd), "authority_ref": str(authority),
+                                        "task_ids": selected_tasks})
         if self.codex_path is None or not self.codex_path.is_file():
             return {"state": "unavailable", "reason": "codex_executable_missing", "results": []}
         if not self.thread_db.is_file():
@@ -104,8 +101,10 @@ class ThreadDispatch:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             pump = module.pump
-        normalized[0] = {**normalized[0], "task_ids": [selected_task]}
-        result = pump(workflow, normalized, thread_db=self.thread_db, codex=self.codex_path, dispatcher=actor)
+        result = []
+        for binding in normalized_bindings:
+            result.extend(pump(workflow, [binding], thread_db=self.thread_db,
+                               codex=self.codex_path, dispatcher=actor))
         states = {row.get("state") for row in result if isinstance(row, dict)}
         state = "processed" if result else "idle"
         if "unknown" in states:
