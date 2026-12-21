@@ -60,6 +60,8 @@ class ThreadDispatch:
 
     def dispatch_pending(self, workflow: Any, actor: str, *, changed_task_id: str | None = None) -> dict[str, Any]:
         bindings = self.bindings()
+        if not bindings:
+            return {"state": "unconfigured", "reason": "dispatch_allowlist_empty", "results": []}
         selected: list[tuple[dict[str, Any], list[str]]] = []
         for binding in bindings:
             handoffs = workflow.list_handoffs(state="pending", recipient=binding["recipient"],
@@ -102,9 +104,41 @@ class ThreadDispatch:
             spec.loader.exec_module(module)
             pump = module.pump
         result = []
+        had_success = False
+        failures = []
         for binding in normalized_bindings:
-            result.extend(pump(workflow, [binding], thread_db=self.thread_db,
-                               codex=self.codex_path, dispatcher=actor))
+            try:
+                pumped = pump(workflow, [binding], thread_db=self.thread_db,
+                              codex=self.codex_path, dispatcher=actor)
+                if not isinstance(pumped, list):
+                    raise DispatchError("dispatcher_result_invalid")
+                result.extend(pumped)
+                had_success = had_success or bool(pumped)
+            except DispatchError as exc:
+                failure = {
+                    "state": "configuration_error",
+                    "reason": str(exc),
+                    "thread_id": binding["thread_id"],
+                    "recipient": binding["recipient"],
+                    "task_ids": list(binding["task_ids"]),
+                }
+                failures.append(failure)
+                result.append(failure)
+            except Exception:
+                failure = {
+                    "state": "unavailable",
+                    "reason": "dispatch_binding_failed",
+                    "thread_id": binding["thread_id"],
+                    "recipient": binding["recipient"],
+                    "task_ids": list(binding["task_ids"]),
+                }
+                failures.append(failure)
+                result.append(failure)
+        if failures:
+            return {
+                "state": "partial" if had_success else failures[0]["state"],
+                "results": result,
+            }
         states = {row.get("state") for row in result if isinstance(row, dict)}
         state = "processed" if result else "idle"
         if "unknown" in states:

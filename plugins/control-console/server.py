@@ -541,13 +541,26 @@ class ControlConsole:
             board = self.workflow.list_board(limit=500)
             tasks = board.get('tasks', []) if isinstance(board, dict) else []
             proposals = self.workflow.list_proposals("pending", 500)
+            dispatch_configuration = None
             try:
-                bound_task_ids = {
-                    task_id
-                    for binding in self.thread_dispatch.bindings()
-                    for task_id in binding["task_ids"]
+                bindings = self.thread_dispatch.bindings()
+                if not bindings:
+                    dispatch_configuration = {
+                        "state": "unconfigured",
+                        "reason": "dispatch_allowlist_empty",
+                    }
+                    bound_task_ids = set()
+                else:
+                    bound_task_ids = {
+                        task_id
+                        for binding in bindings
+                        for task_id in binding["task_ids"]
+                    }
+            except DispatchError as exc:
+                dispatch_configuration = {
+                    "state": "configuration_error",
+                    "reason": str(exc),
                 }
-            except DispatchError:
                 bound_task_ids = set()
             decision = module.choose_tick_action(
                 policy, tasks if isinstance(tasks, list) else [],
@@ -558,7 +571,9 @@ class ControlConsole:
                             "proposal_ids": [item["proposal_id"] for item in proposals],
                             "count": len(proposals)}
             dispatch = {"state": "not_run", "results": []}
-            if policy.enabled and decision.get("action") == "board_tasks":
+            if policy.enabled and dispatch_configuration is not None:
+                dispatch = {**dispatch_configuration, "results": []}
+            elif policy.enabled and decision.get("action") == "board_tasks":
                 try:
                     dispatch = self.thread_dispatch.dispatch_pending(self.workflow, "heartbeat")
                 except DispatchError as exc:
