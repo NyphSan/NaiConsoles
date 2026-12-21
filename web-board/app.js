@@ -86,11 +86,7 @@
     const org = base.map(organizationCard);
     const progress = [];
     (Array.isArray(data.progress_cards) ? data.progress_cards : []).forEach(report => {
-      (Array.isArray(report.tasks) ? report.tasks : []).forEach((task, index) => {
-        const card = progressCard(task, report, index);
-        if (data.desktop_summary) card._key = 'progress:' + task.board_key;
-        progress.push(card);
-      });
+      (Array.isArray(report.tasks) ? report.tasks : []).forEach((task, index) => progress.push(progressCard(task, report, index)));
     });
     return org.concat(progress);
   }
@@ -144,9 +140,14 @@
           (card._analysis.stopKind ? '<span class="stop-kind-badge">' + escapeHtml(card._analysis.stopKind.label) + '</span>' : '') +
           (card._kind === 'progress' ? '<span class="acceptance-badge">' + (card.source_class === 'board_review' ? '看板复核' : (card.acceptance_review ? '自报进度 · 同范围原接受' : '岗位自报')) + ' · 验收：' + escapeHtml((card.acceptance_review ? card.acceptance_review.state : card.acceptance.state)) + '</span>' : '') + '</div>' +
         '<div class="card-meta"><span class="meta-label">负责人</span><span>' + escapeHtml(owner || '—') + '</span></div>' +
+        '<div class="card-meta"><span class="meta-label">实际接受者</span><span>' + escapeHtml((card.acceptance && card.acceptance.acceptor) || '待核') + '</span></div>' +
+        '<div class="card-meta"><span class="meta-label">线程 ID</span><span>' + escapeHtml(card.thread_id || '待核') + '</span></div>' +
+        '<div class="card-meta"><span class="meta-label">当前状态</span><span>' + escapeHtml(card.state || card.status || '未知') + '</span></div>' +
         '<div class="card-meta"><span class="meta-label">当前进展</span><span>' + escapeHtml(stage || '—') + '</span></div>' +
         '<p class="card-next"><span>' + (handoff ? '后续交接' : '建议动作') + '</span>' + escapeHtml(handoff ? handoff.summary : next) + '</p>' +
-        '<div class="card-meta"><span class="meta-label">最后实际进展</span><span>' + escapeHtml(lastProgress === '待补' ? '待补' : displayTime(lastProgress)) + '</span></div>' +
+        '<div class="card-meta"><span class="meta-label">最后有效动作</span><span>' + escapeHtml(lastProgress === '待补' ? '待补' : displayTime(lastProgress)) + '</span></div>' +
+        '<div class="card-meta"><span class="meta-label">阻塞 / 限制</span><span>' + escapeHtml(card.blocker || '无') + '</span></div>' +
+        '<p class="status-note">' + ((card.state && /queued|submitted|claimed|未开始|待开始/i.test(String(card.state))) ? 'queued≠running' : '') + ((card.acceptance && /未验收|pending|not_ready/i.test(String(card.acceptance.state))) ? ' · 待验收≠未执行' : '') + '</p>' +
         '<p class="stale-notice" hidden>超过 1 小时无新实际进展</p>' +
         '<p class="classification-reason">' + escapeHtml(card._analysis.category.reason) + '</p></article>'
     };
@@ -284,7 +285,10 @@
 
   function evidenceHref(path) {
     const value = String(path || '').replace(/\\/g, '/');
-    if (!value || value.startsWith('/') || /^[a-z]:/i.test(value) || value.split('/').some(part => !part || part === '.' || part === '..')) return '';
+    const root = 'E:/dev/CodexTeam/outputs/2026-10-28-organization-foundation-assistant/';
+    if (!value.startsWith(root)) return '';
+    const relative = value.slice(root.length);
+    if (!relative || relative.split('/').some(part => !part || part === '.' || part === '..')) return '';
     return '/evidence?path=' + encodeURIComponent(value);
   }
 
@@ -303,7 +307,7 @@
       const href = evidenceHref(path);
       const sourceTime = entry.source_time || entry.received_at || '';
       return '<li><div><strong>' + escapeHtml(name) + '</strong>' +
-        (href ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener">打开本机证据 ↗</a>' : '<span class="path-text">' + escapeHtml(entry.restricted ? '证据路径仅在本机报告中保留' : path || '路径未提供') + '</span>') +
+        (href ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener">打开本机证据 ↗</a>' : '<span class="path-text">' + escapeHtml(path || '路径未提供') + '</span>') +
         (sourceTime ? '<small>证据源时间：' + escapeHtml(sourceTime) + '</small>' : '') + '</div></li>';
     }).join('');
     return '<section class="detail-field evidence-field"><h3>' + escapeHtml(label) + '</h3><ul class="evidence-list">' + rows + '</ul></section>';
@@ -343,6 +347,7 @@
       const isBoardReview = card.source_class === 'board_review';
       const hasRetainedReview = Boolean(card.acceptance_review);
       body += (card._kind === 'history' ? '<p class="history-readonly-note">这是旧绑定历史记录，仅供检索，不代表当前授权或任务状态已恢复。</p>' : '') +
+        '<p class="status-note">状态与验收是两个字段。待验收只表示独立验收尚未完成，不等于未执行。queued 也不等于 running。</p>' +
         '<span class="acceptance-badge">' + (isBoardReview ? '看板复核' : (hasRetainedReview ? '岗位当前进度自报 · 同范围原接受已核' : '岗位当前进度自报')) + ' · 验收：' + escapeHtml((hasRetainedReview ? card.acceptance_review.state : card.acceptance.state) || '未知') + '</span>' +
         detailField('任务 ID', card.id) + detailField('目标', card.goal) + detailField('进度', card.progress) +
         detailField(isBoardReview ? '看板复核状态' : '岗位状态（自报）', card.state) + detailField(isBoardReview ? '看板复核验收状态' : (hasRetainedReview ? '当前自报验收状态' : '验收状态（岗位自报，未独立核验）'), card.acceptance.state) + detailField('验收范围（当前记录）', card.acceptance.scope) +
@@ -359,7 +364,7 @@
     }
     const original = Object.assign({}, card);
     delete original._analysis; delete original._kind; delete original._key;
-    if (!lastApiData?.desktop_summary) body += '<details class="raw-record"><summary>展开原始字段与值</summary><pre>' + escapeHtml(JSON.stringify(original, null, 2)) + '</pre></details>';
+    body += '<details class="raw-record"><summary>展开原始字段与值</summary><pre>' + escapeHtml(JSON.stringify(original, null, 2)) + '</pre></details>';
     document.getElementById('dialog-body').innerHTML = body;
     if (typeof cardDialog.showModal === 'function') cardDialog.showModal();
     else cardDialog.setAttribute('open', '');
@@ -371,7 +376,7 @@
     dot.classList.toggle('status-dot-warning', !ok);
     document.getElementById('load-status').textContent = message;
     const received = ok && lastApiData && Array.isArray(lastApiData.role_coverage) ? lastApiData.role_coverage.map(row => row.received_at).filter(Boolean).sort().pop() : null;
-    document.getElementById('updated-date').textContent = received ? displayTime(received) : (window.BOARD_DATA?.updated || '—');
+    document.getElementById('updated-date').textContent = received ? displayTime(received) : (window.BOARD_DATA.updated || '—');
   }
 
   function renderCoverage(data) {
@@ -404,7 +409,7 @@
       allCards = normalizeBoard(data);
       historicalCards = (Array.isArray(data.historical_records) ? data.historical_records : []).map((record, index) => {
         const card = progressCard(record, record, index);
-        card._kind = 'history'; card._key = 'history:' + (data.desktop_summary ? record.board_key : String(record.thread_id || '') + ':' + String(record.role || '') + ':' + String(record.id || index));
+        card._kind = 'history'; card._key = 'history:' + String(record.thread_id || '') + ':' + String(record.role || '') + ':' + String(record.id || index);
         card._analysis = window.BOARD_STATE.analyze(card);
         return card;
       });
@@ -490,6 +495,8 @@
   });
 
   boardElement.addEventListener('click', event => {
+    const historyRow = event.target.closest('.history-row');
+    if (historyRow) { openCard(historyRow.dataset.historyKey); return; }
     const toggle = event.target.closest('.lane-toggle');
     if (toggle) {
       event.preventDefault(); event.stopPropagation();
