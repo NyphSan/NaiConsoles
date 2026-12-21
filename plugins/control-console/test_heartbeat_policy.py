@@ -44,6 +44,17 @@ class HeartbeatPolicyTests(unittest.TestCase):
             self.assertEqual(result["task_ids"], ["A"])
             self.assertEqual(result["count"], 1)
 
+
+    def test_unbound_rows_are_not_presented_as_executable(self):
+        with tempfile.TemporaryDirectory() as root:
+            save_policy(root, enabled=True, actor="test-owner")
+            result = choose_tick_action(load_policy(root), [
+                {"task_id": "BOUND", "status": "submitted"},
+                {"task_id": "ARCHIVED", "status": "submitted"},
+            ], available_task_ids={"BOUND"})
+            self.assertEqual(result["action"], "board_tasks")
+            self.assertEqual(result["task_ids"], ["BOUND"])
+
     def test_empty_board_enters_optimization_review(self):
         with tempfile.TemporaryDirectory() as root:
             save_policy(root, enabled=True, actor="test-owner")
