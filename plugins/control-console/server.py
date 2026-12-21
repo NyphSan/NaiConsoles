@@ -119,6 +119,41 @@ class ControlConsole:
         payload["artifact_root"] = str(root)
         return self.workflow.submit_package(payload, self._string(args["actor"], "actor"))
 
+    def propose_package(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Let a role report a bounded feature/Bug proposal without dispatching it."""
+        contract = args["contract"]
+        required = {"task_id", "scope_version", "worker", "acceptor", "dependencies",
+                    "artifact_root", "package_ref", "package_spec"}
+        self._exact_keys(contract, required, required, "contract")
+        root = self._contained(contract["artifact_root"], "artifact_root")
+        package_ref = self._string(contract["package_ref"], "package_ref")
+        ref_path = package_ref.split("#", 1)[0]
+        if not ref_path:
+            raise SafeInputError("package_ref_invalid")
+        self._contained(ref_path, "package_ref")
+        payload = dict(contract)
+        payload["artifact_root"] = str(root)
+        proposal_id = args.get("proposal_id")
+        if proposal_id is not None:
+            proposal_id = self._string(proposal_id, "proposal_id", max_len=300)
+        proposal_type = args.get("proposal_type", "feature")
+        priority = args.get("priority", "normal")
+        return self.workflow.propose_package(
+            payload, self._string(args["proposer"], "proposer"), proposal_type, priority, proposal_id)
+
+    def promote_proposal(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.promote_proposal(
+            self._string(args["proposal_id"], "proposal_id", max_len=300),
+            self._string(args["actor"], "actor"))
+
+    def reject_proposal(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.reject_proposal(
+            self._string(args["proposal_id"], "proposal_id", max_len=300),
+            self._string(args["actor"], "actor"), self._string(args["reason"], "reason"))
+
+    def list_proposals(self, args: dict[str, Any]) -> dict[str, Any]:
+        return {"proposals": self.workflow.list_proposals(args.get("status", "pending"), args.get("limit", 100))}
+
     def claim(self, args: dict[str, Any]) -> dict[str, Any]:
         task_id = self._string(args["task_id"], "task_id")
         actor = self._string(args["actor"], "actor")
@@ -505,6 +540,7 @@ class ControlConsole:
             policy = module.load_policy(self.project_root)
             board = self.workflow.list_board(limit=500)
             tasks = board.get('tasks', []) if isinstance(board, dict) else []
+            proposals = self.workflow.list_proposals("pending", 500)
             try:
                 bound_task_ids = {
                     task_id
@@ -517,6 +553,10 @@ class ControlConsole:
                 policy, tasks if isinstance(tasks, list) else [],
                 available_task_ids=bound_task_ids,
             )
+            if decision.get("action") == "optimization_review" and proposals:
+                decision = {"action": "proposal_review", "reason": "role_proposals_waiting_for_owner",
+                            "proposal_ids": [item["proposal_id"] for item in proposals],
+                            "count": len(proposals)}
             dispatch = {"state": "not_run", "results": []}
             if policy.enabled and decision.get("action") == "board_tasks":
                 try:
@@ -528,6 +568,7 @@ class ControlConsole:
             return {"policy": policy.to_dict(), "decision": decision,
                     "dispatch": dispatch,
                     "task_count": len(tasks) if isinstance(tasks, list) else 0,
+                    "proposal_count": len(proposals),
                     "executed": bool(dispatch.get("results"))}
         except module.HeartbeatPolicyError as exc:
             raise SafeInputError(exc.args[0]) from None
@@ -574,6 +615,31 @@ TOOL_DEFS = [
              "required": ["goal", "inputs", "acceptance", "write_bounds", "next_action"], "additionalProperties": False}},
          "required": ["task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref", "package_spec"], "additionalProperties": False}},
          "required": ["actor", "contract"], "additionalProperties": False}},
+     {"name": "workflow_propose_package", "description": "岗位提交功能需求、Bug、优化或跟进提案。提案不会直接派送，必须由contract中的acceptor显式promote后才进入正式submitted。",
+      "inputSchema": {"type": "object", "properties": {
+          "proposer": {"type": "string", "minLength": 1}, "proposal_id": {"type": "string", "minLength": 1},
+          "proposal_type": {"type": "string", "enum": ["feature", "bug", "optimization", "followup"]},
+          "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"]},
+          "contract": {"type": "object", "properties": {
+              "task_id": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1},
+              "worker": {"type": "string", "minLength": 1}, "acceptor": {"type": "string", "minLength": 1},
+              "dependencies": {"type": "array", "items": {"type": "string"}}, "artifact_root": {"type": "string", "minLength": 1},
+              "package_ref": {"type": "string", "minLength": 1}, "package_spec": {"type": "object", "properties": {
+                  "goal": {"type": "string", "minLength": 1}, "inputs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                  "acceptance": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                  "write_bounds": {"type": "array", "items": {"type": "string", "minLength": 1}}, "next_action": {"type": "string", "minLength": 1}},
+                  "required": ["goal", "inputs", "acceptance", "write_bounds", "next_action"], "additionalProperties": False}},
+              "required": ["task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref", "package_spec"],
+              "additionalProperties": False}},
+          "required": ["proposer", "contract"], "additionalProperties": False}},
+     {"name": "workflow_promote_proposal", "description": "由提案指定的acceptor确认并转为正式submitted任务，然后才可被心跳派送。",
+      "inputSchema": {"type": "object", "properties": {"proposal_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}},
+          "required": ["proposal_id", "actor"], "additionalProperties": False}},
+     {"name": "workflow_reject_proposal", "description": "由提案指定的acceptor拒绝提案并保留原因。",
+      "inputSchema": {"type": "object", "properties": {"proposal_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}},
+          "required": ["proposal_id", "actor", "reason"], "additionalProperties": False}},
+     {"name": "workflow_list_proposals", "description": "读取岗位提交的待主责确认提案，不领取、不派送、不修改状态。",
+      "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["pending", "proposed", "promoted", "rejected", "all"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
     {"name": "workflow_claim", "description": "由指定worker原子领取精确task_id；返回的claim_token须保密。Actor是本地断言，不是认证。",
      "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "lease_seconds": {"type": "integer", "minimum": 1, "maximum": 86400}}, "required": ["task_id", "actor"], "additionalProperties": False}},
     {"name": "workflow_set_execution_authorization", "description": "仅指定acceptor可显式暂停或恢复当前scope/generation；暂停阻止新领取/开始，保留在途结果。Actor为本地断言，不是认证。",
@@ -645,6 +711,14 @@ HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], 
     "heartbeat_tick": (ControlConsole.heartbeat_tick, set(), set()),
     "workflow_submit": (ControlConsole.submit, {"contract"}, {"contract"}),
     "workflow_submit_package": (ControlConsole.submit_package, {"actor", "contract"}, {"actor", "contract"}),
+    "workflow_propose_package": (ControlConsole.propose_package,
+        {"proposer", "proposal_id", "proposal_type", "priority", "contract"}, {"proposer", "contract"}),
+    "workflow_promote_proposal": (ControlConsole.promote_proposal,
+        {"proposal_id", "actor"}, {"proposal_id", "actor"}),
+    "workflow_reject_proposal": (ControlConsole.reject_proposal,
+        {"proposal_id", "actor", "reason"}, {"proposal_id", "actor", "reason"}),
+    "workflow_list_proposals": (ControlConsole.list_proposals,
+        {"status", "limit"}, set()),
     "workflow_claim": (ControlConsole.claim, {"task_id", "actor", "lease_seconds"}, {"task_id", "actor"}),
     "workflow_set_execution_authorization": (ControlConsole.set_execution_authorization,
         {"task_id", "actor", "decision", "scope_version", "package_generation", "reason"},

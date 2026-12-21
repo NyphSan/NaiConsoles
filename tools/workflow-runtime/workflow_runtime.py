@@ -46,6 +46,8 @@ class Workflow:
 
     REQUIRED = {"task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref"}
     PACKAGE_SPEC_KEYS = {"goal", "inputs", "acceptance", "write_bounds", "next_action"}
+    PROPOSAL_TYPES = {"feature", "bug", "optimization", "followup"}
+    PROPOSAL_PRIORITIES = {"low", "normal", "high", "urgent"}
 
     def __init__(self, state_path: str | os.PathLike[str]):
         if not state_path:
@@ -109,6 +111,19 @@ class Workflow:
                     bound_by TEXT NOT NULL,
                     updated_at REAL NOT NULL,
                     PRIMARY KEY(role,thread_id)
+                )""")
+                db.execute("""CREATE TABLE IF NOT EXISTS workflow_task_proposals (
+                    proposal_id TEXT PRIMARY KEY,
+                    proposer TEXT NOT NULL,
+                    proposal_type TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    decision TEXT,
+                    decided_by TEXT,
+                    decided_at REAL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
                 )""")
                 db.execute("""CREATE TRIGGER IF NOT EXISTS workflow_events_no_update
                               BEFORE UPDATE ON workflow_events BEGIN
@@ -833,6 +848,173 @@ class Workflow:
             raise
         finally:
             db.close()
+
+    def propose_package(self, payload: dict[str, Any], proposer: str,
+                        proposal_type: str = "feature", priority: str = "normal",
+                        proposal_id: str | None = None) -> dict[str, Any]:
+        """Record a role-discovered task without bypassing owner confirmation.
+
+        Proposals are deliberately separate from executable tasks.  A role may
+        report a feature, bug, optimization, or follow-up, but only the named
+        acceptor can promote it through ``promote_proposal`` into the normal
+        submitted state.
+        """
+        if not isinstance(proposer, str) or not proposer.strip():
+            raise ContractError("proposer is required")
+        if proposal_type not in self.PROPOSAL_TYPES:
+            raise ContractError("proposal_type must be feature, bug, optimization or followup")
+        if priority not in self.PROPOSAL_PRIORITIES:
+            raise ContractError("priority must be low, normal, high or urgent")
+        if proposal_id is None:
+            proposal_id = "proposal:" + uuid.uuid4().hex
+        if not isinstance(proposal_id, str) or not proposal_id.strip() or len(proposal_id) > 300:
+            raise ContractError("proposal_id must be a non-empty string")
+        p = self._payload(payload, allow_package_spec=True)
+        encoded = canonical(p)
+        now = time.time()
+        db = self._tx()
+        try:
+            existing = db.execute("SELECT * FROM workflow_task_proposals WHERE proposal_id=?",
+                                 (proposal_id,)).fetchone()
+            if existing:
+                if (existing["payload"], existing["proposer"], existing["proposal_type"], existing["priority"]) != \
+                   (encoded, proposer, proposal_type, priority):
+                    raise ContractError("proposal_id already exists with different content")
+                db.commit()
+                return {"proposal_id": proposal_id, "status": existing["status"], "idempotent": True,
+                        "decision": existing["decision"]}
+            db.execute("""INSERT INTO workflow_task_proposals(
+                proposal_id,proposer,proposal_type,priority,payload,status,created_at,updated_at)
+                VALUES(?,?,?,?,?,'proposed',?,?)""",
+                       (proposal_id, proposer.strip(), proposal_type, priority, encoded, now, now))
+            event_id = self._append_event(db, "", 0, "proposal_submitted", proposer.strip(),
+                                          {"proposal_id": proposal_id, "proposal_type": proposal_type,
+                                           "priority": priority, "task_id": p["task_id"],
+                                           "acceptor": p["acceptor"]}, now)
+            db.commit()
+            return {"proposal_id": proposal_id, "status": "proposed", "idempotent": False,
+                    "event_id": event_id, "task_id": p["task_id"], "acceptor": p["acceptor"]}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def promote_proposal(self, proposal_id: str, actor: str) -> dict[str, Any]:
+        """Promote a proposal only after the named acceptor explicitly confirms it."""
+        if not isinstance(proposal_id, str) or not proposal_id.strip():
+            raise ContractError("proposal_id is required")
+        if not isinstance(actor, str) or not actor.strip():
+            raise ContractError("actor is required")
+        db = self._tx()
+        now = time.time()
+        try:
+            proposal = db.execute("SELECT * FROM workflow_task_proposals WHERE proposal_id=?",
+                                  (proposal_id,)).fetchone()
+            if proposal is None:
+                raise ContractError("unknown proposal_id")
+            payload = json.loads(proposal["payload"])
+            p = self._payload(payload, allow_package_spec=True)
+            if actor != p["acceptor"]:
+                raise ContractError("only the named acceptor may promote a proposal")
+            if proposal["status"] == "promoted":
+                row = db.execute("SELECT * FROM tasks WHERE task_id=?", (p["task_id"],)).fetchone()
+                db.commit()
+                return {"proposal_id": proposal_id, "task_id": p["task_id"],
+                        "status": row["status"] if row else "submitted", "idempotent": True}
+            if proposal["status"] != "proposed":
+                raise WorkflowError(f"cannot promote proposal from status {proposal['status']}")
+            existing = db.execute("SELECT task_id FROM tasks WHERE task_id=?", (p["task_id"],)).fetchone()
+            if existing:
+                raise ContractError("task_id already exists; proposal remains proposed")
+            for dep in p["dependencies"]:
+                if not db.execute("SELECT 1 FROM tasks WHERE task_id=?", (dep,)).fetchone():
+                    raise ContractError(f"unknown dependency: {dep}")
+            db.execute("""INSERT INTO tasks(task_id,payload,status,worker,acceptor,scope_version,
+                artifact_root,dependencies,package_ref,package_generation,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,1,?,?)""",
+                       (p["task_id"], canonical(p), "submitted", p["worker"], p["acceptor"],
+                        p["scope_version"], p["artifact_root"], canonical(p["dependencies"]),
+                        p["package_ref"], now, now))
+            row = db.execute("SELECT * FROM tasks WHERE task_id=?", (p["task_id"],)).fetchone()
+            submitted_event = self._append_event(db, p["task_id"], 1, "submitted", actor,
+                                                 {"scope_version": p["scope_version"],
+                                                  "package_spec": p["package_spec"],
+                                                  "source_proposal_id": proposal_id}, now)
+            handoff = self._ready_handoff(db, row, submitted_event, now) if self._dependencies_accepted(db, row) else None
+            decision = canonical({"decision": "promote", "task_id": p["task_id"],
+                                  "source_proposal_id": proposal_id})
+            db.execute("""UPDATE workflow_task_proposals SET status='promoted',decision=?,
+                        decided_by=?,decided_at=?,updated_at=? WHERE proposal_id=?""",
+                       (decision, actor, now, now, proposal_id))
+            event_id = self._append_event(db, "", 0, "proposal_promoted", actor,
+                                          {"proposal_id": proposal_id, "task_id": p["task_id"]}, now)
+            db.commit()
+            return {"proposal_id": proposal_id, "task_id": p["task_id"], "status": "submitted",
+                    "idempotent": False, "event_id": event_id, "handoff": handoff}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def reject_proposal(self, proposal_id: str, actor: str, reason: str) -> dict[str, Any]:
+        if not isinstance(proposal_id, str) or not proposal_id.strip():
+            raise ContractError("proposal_id is required")
+        if not isinstance(actor, str) or not actor.strip() or not isinstance(reason, str) or not reason.strip():
+            raise ContractError("actor and reason are required")
+        db = self._tx(); now = time.time()
+        try:
+            proposal = db.execute("SELECT * FROM workflow_task_proposals WHERE proposal_id=?", (proposal_id,)).fetchone()
+            if proposal is None:
+                raise ContractError("unknown proposal_id")
+            payload = json.loads(proposal["payload"])
+            if actor != payload["acceptor"]:
+                raise ContractError("only the named acceptor may reject a proposal")
+            if proposal["status"] == "rejected":
+                db.commit()
+                return {"proposal_id": proposal_id, "status": "rejected", "idempotent": True}
+            if proposal["status"] != "proposed":
+                raise WorkflowError(f"cannot reject proposal from status {proposal['status']}")
+            decision = canonical({"decision": "reject", "reason": reason.strip()})
+            db.execute("""UPDATE workflow_task_proposals SET status='rejected',decision=?,
+                        decided_by=?,decided_at=?,updated_at=? WHERE proposal_id=?""",
+                       (decision, actor, now, now, proposal_id))
+            event_id = self._append_event(db, "", 0, "proposal_rejected", actor,
+                                          {"proposal_id": proposal_id, "reason": reason.strip()}, now)
+            db.commit()
+            return {"proposal_id": proposal_id, "status": "rejected", "idempotent": False,
+                    "event_id": event_id}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def list_proposals(self, status: str = "pending", limit: int = 100) -> list[dict[str, Any]]:
+        if status not in ("pending", "proposed", "promoted", "rejected", "all"):
+            raise ContractError("invalid proposal status")
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ContractError("limit must be 1..500")
+        query = "SELECT * FROM workflow_task_proposals"
+        args: tuple[Any, ...] = ()
+        if status == "pending":
+            query += " WHERE status='proposed'"
+        elif status != "all":
+            query += " WHERE status=?"; args = (status,)
+        query += " ORDER BY updated_at DESC,proposal_id LIMIT ?"; args = (*args, limit)
+        with closing(self._connect()) as db:
+            out = []
+            for row in db.execute(query, args).fetchall():
+                payload = json.loads(row["payload"]); spec = payload.get("package_spec", {})
+                out.append({"proposal_id": row["proposal_id"], "status": row["status"],
+                            "proposer": row["proposer"], "proposal_type": row["proposal_type"],
+                            "priority": row["priority"], "task_id": payload.get("task_id"),
+                            "worker": payload.get("worker"), "acceptor": payload.get("acceptor"),
+                            "goal": spec.get("goal"), "next_action": spec.get("next_action"),
+                            "decision": json.loads(row["decision"]) if row["decision"] else None,
+                            "created_at": row["created_at"], "updated_at": row["updated_at"]})
+            return out
 
     def _expire(self, db: sqlite3.Connection, row: sqlite3.Row, now: float) -> sqlite3.Row:
         if row["status"] in ("claimed", "running") and row["lease_until"] is not None and row["lease_until"] <= now:
@@ -2000,7 +2182,17 @@ class Workflow:
                                              "decision": row["acceptance_decision"],
                                              "evidence": acceptance_evidence},
                               "package_spec": spec, "legacy": spec is None})
-            return {"tasks": tasks}
+            proposals = []
+            for proposal in db.execute("SELECT * FROM workflow_task_proposals WHERE status='proposed' ORDER BY updated_at DESC,proposal_id LIMIT ?", (limit,)).fetchall():
+                payload = json.loads(proposal["payload"])
+                spec = payload.get("package_spec", {})
+                proposals.append({"proposal_id": proposal["proposal_id"], "status": proposal["status"],
+                                  "proposer": proposal["proposer"], "proposal_type": proposal["proposal_type"],
+                                  "priority": proposal["priority"], "task_id": payload.get("task_id"),
+                                  "worker": payload.get("worker"), "acceptor": payload.get("acceptor"),
+                                  "goal": spec.get("goal"), "next_action": spec.get("next_action"),
+                                  "created_at": proposal["created_at"], "updated_at": proposal["updated_at"]})
+            return {"tasks": tasks, "proposals": proposals}
 
     def prepare_board_publish(self, report_id: str, role: str, thread_id: str,
                               payload: dict[str, Any], task_ids: list[str] | None = None) -> dict[str, Any]:

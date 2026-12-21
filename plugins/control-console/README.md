@@ -110,3 +110,10 @@ python -X utf8 -B plugins/control-console/maintain_bindings.py `
 失败记录和验收仍沿现有 Workflow 状态机。
 其中 `submitted`、`ready`、`running`、`blocked` 属于可继续处理的状态，`result` 表示结果已经提交、
 只等待独立验收，不会阻塞心跳去推进其他可执行任务。只有看板没有这些可执行状态时，才会进入优化检查。
+## 岗位主动提案
+
+岗位在执行已有任务之外，可以通过 `workflow_propose_package` 提交功能需求、Bug、优化或跟进提案。提案会进入 `proposed`，显示在看板的“待主责确认”区域，但不会直接领取、写入或派送。
+
+提案中指定的 `acceptor` 需要调用 `workflow_promote_proposal`。确认后，提案才会创建普通 `submitted` 工作包，由心跳和既有绑定规则派送。`workflow_reject_proposal` 会保留拒绝原因，不删除提案。
+
+这条路径解决岗位只能执行、不能反馈新工作的问题，同时保留主责对新需求和 Bug 的确认权。
