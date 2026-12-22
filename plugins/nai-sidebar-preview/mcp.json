@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
+    "nai_sidebar_preview": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-X", "utf8", "-B", "${PLUGIN_ROOT}/server.py"],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}
+

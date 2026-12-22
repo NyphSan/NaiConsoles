@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any, Callable
 
+import board_sync as board_sync_module
 from board_sync import BoardSync, BoardSyncError
 from board_readback import BoardReadback
 from thread_dispatch import DispatchError, ThreadDispatch
@@ -19,11 +20,30 @@ MAX_LINE_BYTES = 1_048_576
 MAX_TEXT = 4096
 
 
+def _unbound_executable_task_ids(tasks: Any, bound_task_ids: set[str], executable_statuses, is_maintenance_task=None) -> list[str]:
+    """Return executable board rows that have no explicit dispatch binding."""
+    if not isinstance(tasks, list):
+        return []
+    is_maintenance_task = is_maintenance_task or (lambda _task: False)
+    return [
+        task["task_id"]
+        for task in tasks
+        if isinstance(task, dict)
+        and task.get("status") in executable_statuses
+        and isinstance(task.get("task_id"), str)
+        and task["task_id"] not in bound_task_ids
+        and not is_maintenance_task(task)
+    ]
+
+
 def _load_module(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise RuntimeError("module_unavailable")
     module = importlib.util.module_from_spec(spec)
+    # Register before execution so decorators and type-aware module code can
+    # resolve ``__module__`` during import (for example dataclasses).
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -115,6 +135,41 @@ class ControlConsole:
         payload = dict(contract)
         payload["artifact_root"] = str(root)
         return self.workflow.submit_package(payload, self._string(args["actor"], "actor"))
+
+    def propose_package(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Let a role report a bounded feature/Bug proposal without dispatching it."""
+        contract = args["contract"]
+        required = {"task_id", "scope_version", "worker", "acceptor", "dependencies",
+                    "artifact_root", "package_ref", "package_spec"}
+        self._exact_keys(contract, required, required, "contract")
+        root = self._contained(contract["artifact_root"], "artifact_root")
+        package_ref = self._string(contract["package_ref"], "package_ref")
+        ref_path = package_ref.split("#", 1)[0]
+        if not ref_path:
+            raise SafeInputError("package_ref_invalid")
+        self._contained(ref_path, "package_ref")
+        payload = dict(contract)
+        payload["artifact_root"] = str(root)
+        proposal_id = args.get("proposal_id")
+        if proposal_id is not None:
+            proposal_id = self._string(proposal_id, "proposal_id", max_len=300)
+        proposal_type = args.get("proposal_type", "feature")
+        priority = args.get("priority", "normal")
+        return self.workflow.propose_package(
+            payload, self._string(args["proposer"], "proposer"), proposal_type, priority, proposal_id)
+
+    def promote_proposal(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.promote_proposal(
+            self._string(args["proposal_id"], "proposal_id", max_len=300),
+            self._string(args["actor"], "actor"))
+
+    def reject_proposal(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.workflow.reject_proposal(
+            self._string(args["proposal_id"], "proposal_id", max_len=300),
+            self._string(args["actor"], "actor"), self._string(args["reason"], "reason"))
+
+    def list_proposals(self, args: dict[str, Any]) -> dict[str, Any]:
+        return {"proposals": self.workflow.list_proposals(args.get("status", "pending"), args.get("limit", 100))}
 
     def claim(self, args: dict[str, Any]) -> dict[str, Any]:
         task_id = self._string(args["task_id"], "task_id")
@@ -352,6 +407,9 @@ class ControlConsole:
             "coverage_note": "每次状态调用共用一次固定loopback GET快照，按绑定逐一校验；仅检查配置白名单，不轮询。"}
         return result
 
+    def board_overview(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.board_readback.overview(self.workflow, self.board_sync, args["task_ids"])
+
     def board_readback_result(self, args: dict[str, Any]) -> dict[str, Any]:
         return self.board_readback.read(self.workflow, self.board_sync, args.get("task_ids"))
 
@@ -369,6 +427,59 @@ class ControlConsole:
             return self.board_sync.flush(self.workflow, limit, task_ids=task_ids)
         except BoardSyncError:
             return {"considered": 0, "results": [], "state": "configuration_error"}
+
+    def _board_binding_update(self, args: dict[str, Any], *, append: bool) -> dict[str, Any]:
+        """Validate task identity against SQLite before changing the explicit allowlist."""
+        actor = self._string(args["actor"], "actor", max_len=200)
+        role = self._string(args["role"], "role", max_len=120)
+        thread_id = self._string(args["thread_id"], "thread_id", max_len=128)
+        raw_tasks = args.get("tasks")
+        if not isinstance(raw_tasks, list) or not raw_tasks or len(raw_tasks) > 100:
+            raise SafeInputError("tasks_invalid")
+        tasks: list[dict[str, str]] = []
+        for item in raw_tasks:
+            if not isinstance(item, dict) or set(item) != {"task_id", "worker", "acceptor"}:
+                raise SafeInputError("task_invalid_shape")
+            checked = {
+                key: self._string(item[key], key, max_len=256)
+                for key in ("task_id", "worker", "acceptor")
+            }
+            tasks.append(checked)
+        ids = [item["task_id"] for item in tasks]
+        if len(ids) != len(set(ids)):
+            raise SafeInputError("task_ids_duplicate")
+        rows = self.workflow.list_board(task_ids=ids).get("tasks", [])
+        by_id = {row.get("task_id"): row for row in rows if isinstance(row, dict)}
+        if len(by_id) != len(ids):
+            raise SafeInputError("task_not_found")
+        for item in tasks:
+            row = by_id[item["task_id"]]
+            if row.get("worker") != item["worker"] or row.get("acceptor") != item["acceptor"]:
+                raise SafeInputError("task_identity_mismatch")
+        existing = self.board_sync.configured_bindings()
+        existing_ids = {item["task_id"] for binding in existing for item in binding["tasks"]}
+        if existing_ids.intersection(ids):
+            raise SafeInputError("task_already_bound")
+        try:
+            if append:
+                updated = board_sync_module.append_binding_tasks(
+                    self.board_bindings_path, role, thread_id, tasks,
+                    expected_worker=tasks[0]["worker"], expected_acceptor=tasks[0]["acceptor"])
+            else:
+                updated = board_sync_module.add_binding(
+                    self.board_bindings_path, role, thread_id, tasks,
+                    expected_worker=tasks[0]["worker"], expected_acceptor=tasks[0]["acceptor"])
+        except BoardSyncError as exc:
+            return {"state": "configuration_error", "reason": str(exc), "actor": actor}
+        return {"state": "configured", "actor": actor, "role": role,
+                "thread_id": thread_id, "task_ids": ids,
+                "binding_count": len(updated)}
+
+    def board_binding_add(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._board_binding_update(args, append=False)
+
+    def board_binding_append(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._board_binding_update(args, append=True)
 
     def board_reconcile(self, args: dict[str, Any]) -> dict[str, Any]:
         receipt = args.get("receipt")
@@ -474,6 +585,96 @@ class ControlConsole:
         # The legacy feedback collector depends on a separate private service.
         return {"status": "unconfigured", "reason": "external_feedback_intake_not_in_export"}
 
+    def heartbeat_policy(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Read or update the user-controlled heartbeat policy."""
+        module = _load_module('control_console_heartbeat_policy', Path(__file__).with_name('heartbeat_policy.py'))
+        action = args.get('action', 'get')
+        try:
+            policy = module.load_policy(self.project_root)
+            if action == 'get':
+                return {"policy": policy.to_dict(), "path": str(module.policy_path(self.project_root))}
+            if action != 'set':
+                raise SafeInputError('heartbeat_policy_action_invalid')
+            actor = self._string(args.get('actor'), 'actor', max_len=200)
+            enabled = args.get('enabled') if 'enabled' in args else None
+            interval = args.get('interval_seconds') if 'interval_seconds' in args else None
+            return module.save_policy(self.project_root, enabled=enabled,
+                                      interval_seconds=interval, actor=actor)
+        except module.HeartbeatPolicyError as exc:
+            raise SafeInputError(exc.args[0]) from None
+
+    def heartbeat_tick(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Run one enabled heartbeat tick and fan out every eligible handoff."""
+        module = _load_module('control_console_heartbeat_policy', Path(__file__).with_name('heartbeat_policy.py'))
+        try:
+            policy = module.load_policy(self.project_root)
+            board = self.workflow.list_board(limit=500)
+            tasks = board.get('tasks', []) if isinstance(board, dict) else []
+            proposals = self.workflow.list_proposals("pending", 500)
+            dispatch_configuration = None
+            try:
+                bindings = self.thread_dispatch.bindings()
+                if not bindings:
+                    dispatch_configuration = {
+                        "state": "unconfigured",
+                        "reason": "dispatch_allowlist_empty",
+                    }
+                    bound_task_ids = set()
+                else:
+                    bound_task_ids = {
+                        task_id
+                        for binding in bindings
+                        for task_id in binding["task_ids"]
+                    }
+            except DispatchError as exc:
+                dispatch_configuration = {
+                    "state": "configuration_error",
+                    "reason": str(exc),
+                }
+                bound_task_ids = set()
+            eligible_unbound = _unbound_executable_task_ids(
+                tasks, bound_task_ids, getattr(module, "EXECUTABLE_STATUSES", {"submitted"}),
+                getattr(module, "_is_heartbeat_maintenance_task", None)
+            )
+            decision = module.choose_tick_action(
+                policy, tasks if isinstance(tasks, list) else [],
+                available_task_ids=bound_task_ids,
+            )
+            if eligible_unbound and decision.get("action") == "board_tasks":
+                decision = {
+                    **decision,
+                    "unbound_task_ids": eligible_unbound[:100],
+                    "unbound_count": len(eligible_unbound),
+                }
+            elif policy.enabled and eligible_unbound:
+                decision = {
+                    "action": "binding_review",
+                    "reason": "eligible_tasks_unbound",
+                    "task_ids": eligible_unbound[:100],
+                    "count": len(eligible_unbound),
+                }
+            elif decision.get("action") == "optimization_review" and proposals:
+                decision = {"action": "proposal_review", "reason": "role_proposals_waiting_for_owner",
+                            "proposal_ids": [item["proposal_id"] for item in proposals],
+                            "count": len(proposals)}
+            dispatch = {"state": "not_run", "results": []}
+            if policy.enabled and dispatch_configuration is not None:
+                dispatch = {**dispatch_configuration, "results": []}
+            elif policy.enabled and decision.get("action") == "board_tasks":
+                try:
+                    dispatch = self.thread_dispatch.dispatch_pending(self.workflow, "heartbeat")
+                except DispatchError as exc:
+                    dispatch = {"state": "configuration_error", "reason": str(exc), "results": []}
+                except Exception:
+                    dispatch = {"state": "unavailable", "reason": "heartbeat_dispatch_unavailable", "results": []}
+            return {"policy": policy.to_dict(), "decision": decision,
+                    "dispatch": dispatch,
+                    "task_count": len(tasks) if isinstance(tasks, list) else 0,
+                    "proposal_count": len(proposals),
+                    "executed": bool(dispatch.get("results"))}
+        except module.HeartbeatPolicyError as exc:
+            raise SafeInputError(exc.args[0]) from None
+
     def execution_control(self, args: dict[str, Any]) -> dict[str, Any]:
         module = _load_module('control_console_execution_control', Path(__file__).with_name('execution_control.py'))
         try:
@@ -493,6 +694,14 @@ TOOL_DEFS = [
      "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","start","stop"],"default":"status"},"actor":{"type":"string","minLength":1}},"additionalProperties":False}},
     {"name": "intake_control", "description": "查询可选反馈采集入口；独立采集器未随包提供时返回unconfigured。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "start", "stop"]}, "resume_stopped": {"type": "boolean", "default": False}}, "additionalProperties": False}},
+    {"name": "heartbeat_policy", "description": "读取或修改用户控制的自主推进心跳设置；默认关闭。set只修改启用开关和唤醒间隔，不启动后台进程。",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["get", "set"], "default": "get"}, "enabled": {"type": "boolean"}, "interval_seconds": {"type": "integer", "minimum": 60, "maximum": 86400}, "actor": {"type": "string", "minLength": 1}}, "additionalProperties": False}},
+    {"name": "heartbeat_tick", "description": "按当前策略读取完整任务看板；有可执行任务时向全部已绑定岗位派送，空看板才返回optimization_review。",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "workflow_board_binding_add", "description": "在现有看板投影外显式添加一个经过任务身份核对的岗位绑定；只改绑定白名单，不改任务状态。",
+     "inputSchema": {"type": "object", "properties": {"actor": {"type": "string", "minLength": 1}, "role": {"type": "string", "minLength": 1}, "thread_id": {"type": "string", "minLength": 1}, "tasks": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "worker": {"type": "string", "minLength": 1}, "acceptor": {"type": "string", "minLength": 1}}, "required": ["task_id", "worker", "acceptor"], "additionalProperties": False}}}, "required": ["actor", "role", "thread_id", "tasks"], "additionalProperties": False}},
+    {"name": "workflow_board_binding_append", "description": "向已有岗位绑定追加经过任务身份核对的任务；不创建缺失岗位、不改任务状态。",
+     "inputSchema": {"type": "object", "properties": {"actor": {"type": "string", "minLength": 1}, "role": {"type": "string", "minLength": 1}, "thread_id": {"type": "string", "minLength": 1}, "tasks": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "worker": {"type": "string", "minLength": 1}, "acceptor": {"type": "string", "minLength": 1}}, "required": ["task_id", "worker", "acceptor"], "additionalProperties": False}}}, "required": ["actor", "role", "thread_id", "tasks"], "additionalProperties": False}},
     {"name": "workflow_submit", "description": "提交一个位于项目授权根内的工作包元数据。Actor是本地断言，不是认证。",
      "inputSchema": {"type": "object", "properties": {"contract": {"type": "object", "properties": {
          "task_id": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1},
@@ -512,6 +721,31 @@ TOOL_DEFS = [
              "required": ["goal", "inputs", "acceptance", "write_bounds", "next_action"], "additionalProperties": False}},
          "required": ["task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref", "package_spec"], "additionalProperties": False}},
          "required": ["actor", "contract"], "additionalProperties": False}},
+     {"name": "workflow_propose_package", "description": "岗位提交功能需求、Bug、优化或跟进提案。提案不会直接派送，必须由contract中的acceptor显式promote后才进入正式submitted。",
+      "inputSchema": {"type": "object", "properties": {
+          "proposer": {"type": "string", "minLength": 1}, "proposal_id": {"type": "string", "minLength": 1},
+          "proposal_type": {"type": "string", "enum": ["feature", "bug", "optimization", "followup"]},
+          "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"]},
+          "contract": {"type": "object", "properties": {
+              "task_id": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1},
+              "worker": {"type": "string", "minLength": 1}, "acceptor": {"type": "string", "minLength": 1},
+              "dependencies": {"type": "array", "items": {"type": "string"}}, "artifact_root": {"type": "string", "minLength": 1},
+              "package_ref": {"type": "string", "minLength": 1}, "package_spec": {"type": "object", "properties": {
+                  "goal": {"type": "string", "minLength": 1}, "inputs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                  "acceptance": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                  "write_bounds": {"type": "array", "items": {"type": "string", "minLength": 1}}, "next_action": {"type": "string", "minLength": 1}},
+                  "required": ["goal", "inputs", "acceptance", "write_bounds", "next_action"], "additionalProperties": False}},
+              "required": ["task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref", "package_spec"],
+              "additionalProperties": False}},
+          "required": ["proposer", "contract"], "additionalProperties": False}},
+     {"name": "workflow_promote_proposal", "description": "由提案指定的acceptor确认并转为正式submitted任务，然后才可被心跳派送。",
+      "inputSchema": {"type": "object", "properties": {"proposal_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}},
+          "required": ["proposal_id", "actor"], "additionalProperties": False}},
+     {"name": "workflow_reject_proposal", "description": "由提案指定的acceptor拒绝提案并保留原因。",
+      "inputSchema": {"type": "object", "properties": {"proposal_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}},
+          "required": ["proposal_id", "actor", "reason"], "additionalProperties": False}},
+     {"name": "workflow_list_proposals", "description": "读取岗位提交的待主责确认提案，不领取、不派送、不修改状态。",
+      "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["pending", "proposed", "promoted", "rejected", "all"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
     {"name": "workflow_claim", "description": "由指定worker原子领取精确task_id；返回的claim_token须保密。Actor是本地断言，不是认证。",
      "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "actor": {"type": "string", "minLength": 1}, "lease_seconds": {"type": "integer", "minimum": 1, "maximum": 86400}}, "required": ["task_id", "actor"], "additionalProperties": False}},
     {"name": "workflow_set_execution_authorization", "description": "仅指定acceptor可显式暂停或恢复当前scope/generation；暂停阻止新领取/开始，保留在途结果。Actor为本地断言，不是认证。",
@@ -553,6 +787,8 @@ TOOL_DEFS = [
          "required": ["task_id", "actor", "new_scope_version", "package_spec"], "additionalProperties": False}},
     {"name": "workflow_board_status", "description": "只读查看显式看板白名单、未绑定配置及board handoff状态；不返回payload或claim token。",
      "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "additionalProperties": False}},
+    {"name": "workflow_board_overview", "description": "按指定任务跨岗位只读核对状态、版本和代次，标记混合验收组。differences 区分最新报告未覆盖、字段不一致和格式问题。仅核对显式绑定，不返回正文或身份，不绑定、不派发、不签收。",
+     "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "required": ["task_ids"], "additionalProperties": False}},
     {"name": "workflow_board_readback", "description": "只读GET固定本机共享看板API；仅返回当前配置角色/线程绑定和task子集，不返回其他角色卡，也不改任务状态。",
      "inputSchema": {"type": "object", "properties": {"task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 300}}}, "additionalProperties": False}},
     {"name": "workflow_board_flush", "description": "显式派送同库pending board handoff；可用task_ids精确限定一个完整配置白名单；unknown/sending/submitted/failed不会自动重发。",
@@ -577,8 +813,18 @@ TOOL_DEFS = [
 HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], set[str]]] = {
     "workflow_execution_control": (ControlConsole.execution_control, {"action", "actor"}, set()),
     "intake_control": (ControlConsole.intake_control, {"action", "resume_stopped"}, set()),
+    "heartbeat_policy": (ControlConsole.heartbeat_policy, {"action", "enabled", "interval_seconds", "actor"}, set()),
+    "heartbeat_tick": (ControlConsole.heartbeat_tick, set(), set()),
     "workflow_submit": (ControlConsole.submit, {"contract"}, {"contract"}),
     "workflow_submit_package": (ControlConsole.submit_package, {"actor", "contract"}, {"actor", "contract"}),
+    "workflow_propose_package": (ControlConsole.propose_package,
+        {"proposer", "proposal_id", "proposal_type", "priority", "contract"}, {"proposer", "contract"}),
+    "workflow_promote_proposal": (ControlConsole.promote_proposal,
+        {"proposal_id", "actor"}, {"proposal_id", "actor"}),
+    "workflow_reject_proposal": (ControlConsole.reject_proposal,
+        {"proposal_id", "actor", "reason"}, {"proposal_id", "actor", "reason"}),
+    "workflow_list_proposals": (ControlConsole.list_proposals,
+        {"status", "limit"}, set()),
     "workflow_claim": (ControlConsole.claim, {"task_id", "actor", "lease_seconds"}, {"task_id", "actor"}),
     "workflow_set_execution_authorization": (ControlConsole.set_execution_authorization,
         {"task_id", "actor", "decision", "scope_version", "package_generation", "reason"},
@@ -611,8 +857,11 @@ HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], 
     "workflow_analyze_blocked": (ControlConsole.analyze_blocked, {"task_id", "actor", "analysis", "evidence", "disposition", "next_action"}, {"task_id", "actor", "analysis", "evidence", "disposition", "next_action"}),
     "workflow_revise": (ControlConsole.revise, {"task_id", "actor", "new_scope_version", "package_spec"}, {"task_id", "actor", "new_scope_version", "package_spec"}),
     "workflow_board_status": (ControlConsole.board_status, {"limit"}, set()),
+    "workflow_board_overview": (ControlConsole.board_overview, {"task_ids"}, {"task_ids"}),
     "workflow_board_readback": (ControlConsole.board_readback_result, {"task_ids"}, set()),
     "workflow_board_flush": (ControlConsole.board_flush, {"limit", "task_ids"}, set()),
+    "workflow_board_binding_add": (ControlConsole.board_binding_add, {"actor", "role", "thread_id", "tasks"}, {"actor", "role", "thread_id", "tasks"}),
+    "workflow_board_binding_append": (ControlConsole.board_binding_append, {"actor", "role", "thread_id", "tasks"}, {"actor", "role", "thread_id", "tasks"}),
     "workflow_board_reconcile": (ControlConsole.board_reconcile, {"handoff_id", "owner", "outcome", "receipt", "evidence"}, {"handoff_id", "owner", "outcome", "evidence"}),
     "workflow_dispatch_flush": (ControlConsole.dispatch_flush, {"actor"}, {"actor"}),
     "workflow_board_list": (lambda self, args: self.workflow.list_board(task_ids=args.get("task_ids"), limit=args.get("limit", 100)), {"task_ids", "limit"}, set()),
@@ -625,6 +874,69 @@ HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], 
 def _tool_error(message: str) -> dict[str, Any]:
     payload = json.dumps({"error": message}, ensure_ascii=False, separators=(",", ":"))
     return {"content": [{"type": "text", "text": payload}], "isError": True}
+
+
+class DesktopQueries:
+    """No workflow writer, dispatcher, execution controller or board publisher is constructed."""
+    filters = {"q","status","worker","project","limit","offset"}
+    tools = [
+        {"name":"workflow_status","description":"读取指定任务的状态、范围和历史。仅限本机查询。",
+         "annotations":{"readOnlyHint":True},
+         "inputSchema":{"type":"object","additionalProperties":False,"required":["task_id"],
+                        "properties":{"task_id":{"type":"string","minLength":1,"maxLength":160},
+                                      "before":{"type":"integer","minimum":0,"maximum":2**53-1}}}},
+        {"name":"workflow_list","description":"按项目、状态、负责人或关键词分页查询本机任务。",
+         "annotations":{"readOnlyHint":True},
+         "inputSchema":{"type":"object","additionalProperties":False,"properties":{
+             **{key:{"type":"string","maxLength":160} for key in ("q","status","worker","project")},
+             "limit":{"type":"integer","minimum":1,"maximum":100},
+             "offset":{"type":"integer","minimum":0,"maximum":10000000}}}},
+    ]
+
+    def __init__(self, root, state):
+        self.root=Path(__file__).resolve().parents[2]
+        self.state=self.root/"var/workflow.sqlite3"
+        if root!=self.root or state!=self.state:
+            raise SafeInputError("desktop_configuration_mismatch")
+        self.check_state()
+        sys.path.insert(0,str(self.root/"web-board"))
+        import console_host
+        if console_host.HOME!=self.root:
+            raise SafeInputError("desktop_configuration_mismatch")
+        self.snapshot=console_host.public_snapshot
+
+    def check_state(self):
+        if self.state.resolve()!=self.state or not self.state.is_file() or self.state.stat().st_nlink!=1:
+            raise SafeInputError("desktop_database_unavailable")
+
+    def call(self,params):
+        name=params.get("name")
+        args=params.get("arguments",{})
+        if name not in ("workflow_status","workflow_list"):
+            return _tool_error("desktop_read_only")
+        allowed=self.filters if name=="workflow_list" else {"task_id","before"}
+        if not isinstance(args,dict) or set(args)-allowed:
+            return _tool_error("arguments_invalid_shape")
+        for key,value in args.items():
+            if key in ("limit","offset","before"):
+                if type(value)!=int or not 0<=value<=2**53-1:
+                    return _tool_error("arguments_invalid_shape")
+            elif not isinstance(value,str) or len(value)>160:
+                return _tool_error("arguments_invalid_shape")
+        if name=="workflow_status" and not args.get("task_id","").strip():
+            return _tool_error("arguments_invalid_shape")
+        try:
+            self.check_state()
+            data=self.snapshot(**args)
+            if name=="workflow_status":
+                data=data["detail"]
+                if data is None:
+                    return _tool_error("task_not_found")
+            else:
+                data={k:data[k] for k in ("tasks","total","matched","offset","limit","has_more","project_issue")}
+            return {"content":[{"type":"text","text":json.dumps(data,ensure_ascii=False)}],"structuredContent":data}
+        except Exception:
+            return _tool_error("desktop_query_unavailable")
 
 
 def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
@@ -660,10 +972,15 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
         response = {"jsonrpc": "2.0", "id": request_id, "result": {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "codexteam-control-console", "version": "0.4.0"},
+            "serverInfo": {"name": "codexteam-control-console", "version": "1.0.0"},
             "instructions": "本机stdio适配器；actor为调用者断言而非认证；工作状态复用原SQLite。执行控制只启动当前显式授权指针绑定的独占消费者，idle不调用模型；无任意shell或业务恢复。"}}
+        if isinstance(console,DesktopQueries):
+            response["result"]["instructions"]="桌面只读查询。任务变更和报告导入请使用本机管理窗口。"
+            response["result"]["serverInfo"]={"name":"nai-desktop-queries","version":"1.0.0"}
     elif method == "tools/list":
-        response = {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOL_DEFS}}
+        response = {"jsonrpc": "2.0", "id": request_id, "result": {"tools": console.tools if isinstance(console,DesktopQueries) else TOOL_DEFS}}
+    elif method == "tools/call" and isinstance(console,DesktopQueries):
+        response={"jsonrpc":"2.0","id":request_id,"result":console.call(params)}
     elif method == "tools/call":
         name = params.get("name")
         entry = HANDLERS.get(name) if isinstance(name, str) else None
@@ -675,6 +992,9 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
             try:
                 if not isinstance(arguments, dict) or set(arguments) - allowed or required - set(arguments):
                     raise SafeInputError("arguments_invalid_shape")
+                # A caller-supplied string cannot establish a Windows desktop identity.
+                if str(arguments.get("actor","")).strip().lower().startswith("win:"):
+                    raise SafeInputError("desktop_identity_requires_local_confirmation")
                 value = handler(console, arguments)
                 if name in {"workflow_submit", "workflow_submit_package", "workflow_claim", "workflow_start",
                             "workflow_report", "workflow_accept", "workflow_reject_result", "workflow_recover", "workflow_progress",
@@ -709,6 +1029,7 @@ def _dispatch(console: ControlConsole, request: Any) -> dict[str, Any] | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--desktop-read-only",action="store_true")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--state", required=True, help="explicit local SQLite state file")
     parser.add_argument("--board-bindings", default="var/config/board-bindings.json")
@@ -723,9 +1044,13 @@ def main(argv: list[str] | None = None) -> int:
         state_path = Path(args.state).expanduser()
         if not state_path.is_absolute():
             state_path = project_root / state_path
-        console = ControlConsole(project_root, state_path, Path(args.board_bindings),
-            Path(args.board_roles), Path(args.board_cli), Path(args.dispatch_bindings),
-            args.thread_db, args.codex)
+        installed=(Path(__file__).resolve().parents[2]/"nai-release.json").exists()
+        if args.desktop_read_only or installed:
+            console=DesktopQueries(project_root,state_path)
+        else:
+            console = ControlConsole(project_root, state_path, Path(args.board_bindings),
+                Path(args.board_roles), Path(args.board_cli), Path(args.dispatch_bindings),
+                args.thread_db, args.codex)
     except (OSError, SafeInputError, RuntimeError):
         print(json.dumps({"error": "startup_configuration_invalid"}), file=sys.stderr, flush=True)
         return 2

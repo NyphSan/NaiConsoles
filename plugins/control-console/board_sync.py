@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import socket
+import http.client
 import uuid
 from urllib.parse import urlparse
 from typing import Any, Callable
@@ -48,7 +48,7 @@ def _read_bindings(path: Path) -> list[dict[str, Any]]:
             raise BoardSyncError("board_role_invalid")
         if not isinstance(thread_id, str) or not thread_id.strip() or len(thread_id) > 128:
             raise BoardSyncError("board_thread_id_invalid")
-        key = (role, thread_id)
+        key = (role.strip(), thread_id.strip())
         if key in seen:
             raise BoardSyncError("board_binding_duplicate")
         seen.add(key)
@@ -63,12 +63,122 @@ def _read_bindings(path: Path) -> list[dict[str, Any]]:
             for field in ("task_id", "worker", "acceptor"):
                 if not isinstance(task[field], str) or not task[field].strip() or len(task[field]) > 256:
                     raise BoardSyncError(f"board_{field}_invalid")
-            if task["task_id"] in task_ids or task["worker"] == task["acceptor"]:
+            if task["task_id"].strip() in task_ids or task["worker"].strip() == task["acceptor"].strip():
                 raise BoardSyncError("board_task_duplicate_or_identity_invalid")
-            task_ids.add(task["task_id"])
+            task_ids.add(task["task_id"].strip())
             checked.append({k: task[k].strip() for k in ("task_id", "worker", "acceptor")})
         out.append({"role": role.strip(), "thread_id": thread_id.strip(), "tasks": checked})
     return out
+
+
+def add_binding(path: Path, role: str, thread_id: str,
+                tasks: list[dict[str, str]], *, expected_worker: str | None = None,
+                expected_acceptor: str | None = None) -> list[dict[str, Any]]:
+    """Add one explicit role/thread binding with an atomic, validated write."""
+    current = _read_bindings(path)
+    role, thread_id = role.strip(), thread_id.strip()
+    if not role or not thread_id:
+        raise BoardSyncError("board_role_thread_required")
+    if any(item["role"] == role and item["thread_id"] == thread_id for item in current):
+        raise BoardSyncError("board_binding_duplicate")
+    if not isinstance(tasks, list) or not tasks:
+        raise BoardSyncError("board_tasks_invalid")
+    checked: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for task in tasks:
+        if not isinstance(task, dict) or set(task) != {"task_id", "worker", "acceptor"}:
+            raise BoardSyncError("board_task_invalid_shape")
+        values: dict[str, str] = {}
+        for field in ("task_id", "worker", "acceptor"):
+            value = task[field]
+            if not isinstance(value, str) or not value.strip() or len(value) > 256:
+                raise BoardSyncError(f"board_{field}_invalid")
+            values[field] = value.strip()
+        if values["task_id"] in seen or values["worker"] == values["acceptor"]:
+            raise BoardSyncError("board_task_duplicate_or_identity_invalid")
+        if expected_worker is not None and values["worker"] != expected_worker:
+            raise BoardSyncError("board_worker_mismatch")
+        if expected_acceptor is not None and values["acceptor"] != expected_acceptor:
+            raise BoardSyncError("board_acceptor_mismatch")
+        seen.add(values["task_id"])
+        checked.append(values)
+    updated = current + [{"role": role, "thread_id": thread_id, "tasks": checked}]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent), text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump({"schema_version": 1, "bindings": updated}, handle,
+                      ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return updated
+
+
+def append_binding_tasks(path: Path, role: str, thread_id: str,
+                         tasks: list[dict[str, str]], *,
+                         expected_worker: str | None = None,
+                         expected_acceptor: str | None = None) -> list[dict[str, Any]]:
+    """Append tasks to one existing explicit binding, preserving its identity.
+
+    This maintenance helper never creates a missing role/thread binding and never
+    changes existing task identities. New tasks must satisfy the same strict
+    worker/acceptor contract before an atomic replacement is made.
+    """
+    current = _read_bindings(path)
+    role, thread_id = role.strip(), thread_id.strip()
+    matches = [item for item in current
+               if item["role"] == role and item["thread_id"] == thread_id]
+    if not matches:
+        raise BoardSyncError("board_binding_not_found")
+    if not isinstance(tasks, list) or not tasks:
+        raise BoardSyncError("board_tasks_invalid")
+    binding = matches[0]
+    existing_ids = {task["task_id"] for task in binding["tasks"]}
+    checked: list[dict[str, str]] = []
+    new_ids: set[str] = set()
+    for task in tasks:
+        if not isinstance(task, dict) or set(task) != {"task_id", "worker", "acceptor"}:
+            raise BoardSyncError("board_task_invalid_shape")
+        values: dict[str, str] = {}
+        for field in ("task_id", "worker", "acceptor"):
+            value = task[field]
+            if not isinstance(value, str) or not value.strip() or len(value) > 256:
+                raise BoardSyncError(f"board_{field}_invalid")
+            values[field] = value.strip()
+        if values["task_id"] in existing_ids or values["task_id"] in new_ids:
+            raise BoardSyncError("board_task_duplicate_or_identity_invalid")
+        if values["worker"] == values["acceptor"]:
+            raise BoardSyncError("board_task_duplicate_or_identity_invalid")
+        if expected_worker is not None and values["worker"] != expected_worker:
+            raise BoardSyncError("board_worker_mismatch")
+        if expected_acceptor is not None and values["acceptor"] != expected_acceptor:
+            raise BoardSyncError("board_acceptor_mismatch")
+        new_ids.add(values["task_id"])
+        checked.append(values)
+    updated = [dict(item, tasks=list(item["tasks"])) for item in current]
+    for item in updated:
+        if item["role"] == role and item["thread_id"] == thread_id:
+            item["tasks"].extend(checked)
+            break
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent), text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump({"schema_version": 1, "bindings": updated}, handle,
+                      ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return updated
 
 
 def _board_state(status: str) -> str:
@@ -170,6 +280,9 @@ def _board_task(row: dict[str, Any], bound_role: str = "", bound_thread_id: str 
         "actual_owner": owner_role or bound_role,
         **({"actual_owner_thread_id": owner_thread_id} if owner_thread_id else {}),
         "executor": worker,
+        "workflow_status": row.get("status"),
+        "scope_version": row.get("scope_version"),
+        "package_generation": row.get("package_generation"),
         "progress_at": _progress_timestamp(row.get("last_valid_action_at")),
         "execution_authorization": row.get("execution_authorization"),
     }
@@ -197,9 +310,16 @@ class BoardSync:
             parsed = urlparse(os.environ.get("NAICONSOLES_BOARD_URL", "http://127.0.0.1:8768/api/progress"))
             if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
                 return False
-            with socket.create_connection((parsed.hostname, parsed.port or 80), timeout=1):
-                return True
-        except (OSError, ValueError):
+            if parsed.path!="/api/progress" or parsed.query or parsed.fragment:
+                return False
+            conn=http.client.HTTPConnection(parsed.hostname,parsed.port or 80,timeout=1)
+            try:
+                conn.request("HEAD","/api/progress")
+                response=conn.getresponse()
+                return response.status==200 and response.getheader("X-Nai-Access")=="report-submission"
+            finally:
+                conn.close()
+        except (OSError, ValueError, http.client.HTTPException):
             return False
 
     def _roles(self) -> dict[tuple[str, str], dict[str, Any]]:
@@ -214,6 +334,23 @@ class BoardSync:
             if isinstance(row, dict) and isinstance(row.get("role"), str) and isinstance(row.get("thread_id"), str):
                 roles[(row["role"], row["thread_id"])] = row
         return roles
+
+    @staticmethod
+    def _verified_tasks(workflow: Any, binding: dict[str, Any]) -> tuple[list, list, dict]:
+        """Verify the original contract identities before reading or publishing a group."""
+        ids = [t["task_id"] for t in binding["tasks"]]
+        rows = workflow.list_board(task_ids=ids)["tasks"]
+        actual = {row["task_id"]: row for row in rows}
+        if len(actual) != len(rows) or not set(actual).issubset(ids):
+            raise BoardSyncError("board_projection_ambiguous")
+        valid, invalid = [], []
+        for t in binding["tasks"]:
+            row = actual.get(t["task_id"])
+            if row and row.get("worker") == t["worker"] and row.get("acceptor") == t["acceptor"]:
+                valid.append(t)
+            else:
+                invalid.append(t["task_id"])
+        return valid, invalid, actual
 
     def _matching_bindings(self, workflow: Any, changed_task_id: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         configured = _read_bindings(self.bindings_path)
@@ -233,20 +370,11 @@ class BoardSync:
                 continue
             if changed_task_id is not None and all(t["task_id"] != changed_task_id for t in binding["tasks"]):
                 continue
-            ids = [t["task_id"] for t in binding["tasks"]]
             try:
-                projection = workflow.list_board(task_ids=ids)
+                valid, invalid, actual = self._verified_tasks(workflow, binding)
             except Exception:
                 pending.append({"role": key[0], "thread_id": key[1], "state": "projection_unavailable"})
                 continue
-            rows = projection.get("tasks", []) if isinstance(projection, dict) else []
-            actual = {row.get("task_id"): row for row in rows if isinstance(row, dict)}
-            valid = [t for t in binding["tasks"] if t["task_id"] in actual
-                     and actual[t["task_id"]].get("worker") == t["worker"]
-                     and actual[t["task_id"]].get("acceptor") == t["acceptor"]]
-            invalid = [t["task_id"] for t in binding["tasks"] if t["task_id"] not in actual
-                       or t["task_id"] in actual and (actual[t["task_id"]].get("worker") != t["worker"]
-                                                     or actual[t["task_id"]].get("acceptor") != t["acceptor"])]
             if invalid:
                 pending.append({"role": key[0], "thread_id": key[1], "state": "pending_binding",
                                 "task_ids": invalid})
@@ -261,6 +389,20 @@ class BoardSync:
             pending.append({"state": "board_binding_missing", "task_id": changed_task_id,
                             "task_ids": [changed_task_id]})
         return ready, pending
+
+    def _owner_warning(self, context: dict[str, str]) -> str | None:
+        """Flag potential conflicts only. A reporting thread need not execute its old tasks."""
+        worker, owner = context.get("worker"), context.get("acceptor")
+        if not worker or not owner:
+            return None
+        thread = _uuid_identity(worker)
+        same_worker = False
+        for group in self.configured_bindings():
+            other = [t for t in group["tasks"] if t["acceptor"] != owner]
+            if other and thread and thread == _uuid_identity(group["thread_id"]):
+                return "reporting_thread_has_other_acceptor"
+            same_worker |= any(t["worker"] == worker for t in other)
+        return "worker_has_other_acceptor" if same_worker else None
 
     def sync_after_change(self, workflow: Any, changed_task_id: str) -> list[dict[str, Any]]:
         bindings, pending = self._matching_bindings(workflow, changed_task_id)
@@ -284,6 +426,12 @@ class BoardSync:
                                    if isinstance(task.get(key), str) and task[key].strip()}
                         result["task_context"] = context
                         result["context_state"] = "available"
+                        conflict = self._owner_warning(context)
+                        if conflict:
+                            result["binding_conflict"] = conflict
+                            result["next_action"] = (
+                                "既有岗位范围包含其他验收人的任务。请保留旧绑定，核对独立授权范围；"
+                                "勿覆盖旧项或合并发布。显式配置的多组可用 workflow_board_overview 只读核对。")
                 except Exception:
                     # The diagnostic remains actionable when projection context is unavailable.
                     result["context_state"] = "task_projection_unavailable"
@@ -315,6 +463,53 @@ class BoardSync:
             results.append(self._publish_handoff(workflow, prepared.get("handoff", prepared)))
         return results
 
+    @staticmethod
+    def _recent_for_scope(workflow: Any, role: str, thread: str, ids: list[str],
+                          limit: int, *, pending_only: bool = False) -> list[dict[str, Any]]:
+        allowed = set(ids)
+        state = "pending" if pending_only else "all"
+
+        def matches(row):
+            payload = row.get("payload")
+            if not isinstance(payload, dict) or payload.get("role") != role or payload.get("thread_id") != thread:
+                return False
+            if pending_only and row.get("state") != "pending":
+                return False
+            refs = payload.get("task_refs")
+            if not isinstance(refs, list) or not refs:
+                return False
+            values = [r.get("task_id") for r in refs if isinstance(r, dict)]
+            if len(values) != len(refs) or any(not isinstance(i, str) or not i for i in values):
+                return False
+            selected = set(values)
+            if len(values) != len(selected) or selected != allowed:
+                return False
+            # Older reports may omit task_ids. They are read-only evidence,
+            # never eligible for a scoped send without all three projections.
+            for key, field in (("task_ids", None), ("tasks", "id")):
+                if key not in payload and not pending_only:
+                    continue
+                items = payload.get(key)
+                if not isinstance(items, list) or len(items) != len(selected):
+                    return False
+                labels = items if field is None else [r.get(field) for r in items if isinstance(r, dict)]
+                if any(not isinstance(i, str) for i in labels) or set(labels) != selected:
+                    return False
+            return True
+
+        recent = getattr(workflow, "recent_board_handoffs", None)
+        if recent is not None:
+            return recent(recipient=thread, state=state, limit=limit, matches=matches)
+        # Compatibility with small legacy adapters that do not expose a cursor.
+        rows = workflow.list_handoffs(state=state, recipient=thread, kind="board_sync",
+                                      task_ids=ids, limit=500)
+        if pending_only and len(rows) >= 500:
+            raise BoardSyncError("board_runtime_upgrade_required")
+        rows = [r for r in rows if matches(r)]
+        rows.sort(key=lambda r: (float(r.get("updated_at") or 0),
+                                 float(r.get("created_at") or 0)), reverse=True)
+        return rows[:limit]
+
     def status(self, workflow: Any, limit: int = 100) -> dict[str, Any]:
         bindings_config = self.configured_bindings()
         if not bindings_config:
@@ -326,17 +521,26 @@ class BoardSync:
                       for row in bindings_config}
         acceptors = {(row["role"], row["thread_id"]): {
             task["task_id"]: task["acceptor"] for task in row["tasks"]} for row in bindings_config}
-        bindings = [row for row in workflow.list_board_bindings()
-                    if (row.get("role"), row.get("thread_id")) in configured
-                    and set(row.get("task_ids", [])).issubset(configured[(row.get("role"), row.get("thread_id"))])]
-        _, pending = self._matching_bindings(workflow)
+        ready, pending = self._matching_bindings(workflow)
+        # Keep durable bindings separate from diagnostic reads. A status query
+        # must neither bind a task nor describe a missing registration as live.
+        stored = {(row["role"], row["thread_id"]): row for row in workflow.list_board_bindings()
+                  if (row.get("role"), row.get("thread_id")) in configured}
+        bindings = []
         handoffs = []
-        for binding in bindings:
-            candidates = workflow.list_handoffs(state="all", recipient=binding["thread_id"],
-                kind="board_sync", task_ids=binding["task_ids"], limit=500)
-            candidates.sort(key=lambda row: (float(row.get("updated_at") or 0),
-                                             float(row.get("created_at") or 0)), reverse=True)
-            allowed_ids = configured[(binding["role"], binding["thread_id"])]
+        for current in ready:
+            key = (current["role"], current["thread_id"])
+            ids = [task["task_id"] for task in current["tasks"]]
+            binding = stored.get(key)
+            if binding is None or set(binding.get("task_ids", [])) != set(ids):
+                reason = "runtime_binding_missing" if binding is None else "runtime_binding_mismatch"
+                pending.append({"role": key[0], "thread_id": key[1], "state": "pending_binding",
+                                "reason": reason, "task_ids": ids,
+                                "next_action": "核对本机绑定和原验收人，按当前任务范围同步。状态查询不会自动绑定或派送。"})
+            else:
+                bindings.append(binding)
+            candidates = self._recent_for_scope(workflow, key[0], key[1], ids, limit)
+            allowed_ids = set(ids)
             binding_handoffs = []
             for row in candidates:
                 payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
@@ -358,7 +562,7 @@ class BoardSync:
                     **{key: row.get(key) for key in ("handoff_id", "event_id", "task_id", "generation",
                                                        "scope_version", "recipient", "created_at", "updated_at")},
                     "task_ids": safe_ids,
-                    "acceptors": sorted({acceptors[(binding["role"], binding["thread_id"])][item]
+                    "acceptors": sorted({acceptors[key][item]
                                          for item in safe_ids}),
                     "state": state,
                     "receipt": self._safe_receipt(row.get("receipt")),
@@ -376,7 +580,7 @@ class BoardSync:
                     float(item.get("updated_at") or item.get("created_at") or 0) else item["state"])
                 item["next_action"] = self._handoff_next_action(
                     item["state"], item["receipt"], item["classification"])
-            handoffs.extend(binding_handoffs[:limit])
+            handoffs.extend(binding_handoffs)
         counts = {state: 0 for state in ("pending", "sending", "submitted", "failed", "historical_failure",
                                          "unknown", "superseded")}
         for item in handoffs:
@@ -389,7 +593,9 @@ class BoardSync:
                 "configured_pending": pending,
                 "handoff_summary": {"sampled": len(handoffs), "per_binding_limit": limit,
                                     "state_counts_in_sample": counts, "counts_are_totals": False,
-                                    "coverage_note": "runtime按原序返回最多500条，在窗口内取最近limit条；更早记录覆盖未知，计数非总量。"},
+                                    "coverage_note": ("按同岗位、同接收方及相同完整任务集合取最新limit条；更早记录覆盖未知，计数非总量。"
+                                        if hasattr(workflow, "recent_board_handoffs") else
+                                        "旧版运行时仅取首批候选，后续覆盖未知，计数非总量。")},
                 "handoffs": handoffs}
 
     @staticmethod
@@ -456,42 +662,12 @@ class BoardSync:
                             if {task["task_id"] for task in row["tasks"]} == selected), None)
             if binding is None:
                 raise BoardSyncError("task_ids_binding_not_current")
-            # Runtime LIMIT precedes its Python task_refs filter. Query by the
-            # configured recipient and IDs, then exact-match the complete payload
-            # and choose the newest match; do not LIMIT to one before matching.
-            candidates = workflow.list_handoffs(state="pending", recipient=binding["thread_id"],
-                kind="board_sync", task_ids=task_ids, limit=500)
-            matches = [row for row in candidates
-                       if self._handoff_matches_task_ids(row, selected, binding)]
-            matches.sort(key=lambda row: (float(row.get("updated_at") or 0),
-                                          float(row.get("created_at") or 0)), reverse=True)
-            handoffs = matches[:1]
+            handoffs = self._recent_for_scope(workflow, binding["role"], binding["thread_id"],
+                                              task_ids, 1, pending_only=True)
         sent = [self._publish_handoff(workflow, row) for row in handoffs]
         # Unknown/sending/submitted/failed are deliberately excluded. Failed records
         # require a fresh report id; a later real state change creates one.
         return {"considered": len(handoffs), "results": sent}
-
-    @staticmethod
-    def _handoff_matches_task_ids(handoff: dict[str, Any], selected: set[str],
-                                  binding: dict[str, Any]) -> bool:
-        payload = handoff.get("payload")
-        if not isinstance(payload, dict):
-            return False
-        expected = {task["task_id"] for task in binding["tasks"]}
-        if expected != selected or payload.get("role") != binding["role"] \
-                or payload.get("thread_id") != binding["thread_id"]:
-            return False
-        payload_ids = payload.get("task_ids")
-        refs = payload.get("task_refs")
-        tasks = payload.get("tasks")
-        return (isinstance(payload_ids, list)
-                and all(isinstance(item, str) and item for item in payload_ids)
-                and len(payload_ids) == len(set(payload_ids))
-                and set(payload_ids) == selected and isinstance(refs, list)
-                and {row.get("task_id") for row in refs if isinstance(row, dict)} == selected
-                and len(refs) == len(selected) and isinstance(tasks, list)
-                and {row.get("id") for row in tasks if isinstance(row, dict)} == selected
-                and len(tasks) == len(selected))
 
     def _publish_handoff(self, workflow: Any, handoff: dict[str, Any]) -> dict[str, Any]:
         handoff_id = handoff.get("handoff_id")

@@ -30,7 +30,7 @@ class DispatchTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name); self.db=self.root/'threads.sqlite'
-        self.thread='22222222-2222-4222-8222-222222222222'
+        self.thread='01a15f5e-8025-71a2-8622-4f99281a7c94'
         with closing(sqlite3.connect(self.db, isolation_level=None)) as db:
             db.execute('CREATE TABLE threads(id TEXT, archived INTEGER, cwd TEXT)')
             db.execute('INSERT INTO threads VALUES(?,0,?)',(self.thread,str(self.root)))
@@ -41,9 +41,10 @@ class DispatchTests(unittest.TestCase):
             'kind':'ready','payload':{'scope_version':'v1','package_ref':str(authority)}}
         self.flow=Flow(self.handoff)
 
-    def deliver(self,runner):
+    def deliver(self,runner,popen=None):
         return dispatch.deliver_one(self.flow,self.handoff,self.binding,thread_db=self.db,
-            codex='codex.exe',dispatcher='root',runner=runner)
+            codex='codex.exe',dispatcher='root',runner=runner,
+            **({'popen':popen} if popen is not None else {}))
 
     def test_queue_is_not_execution_and_no_duplicate(self):
         calls=[]
@@ -95,9 +96,15 @@ class DispatchTests(unittest.TestCase):
         self.assertFalse(self.deliver(runner)['sent']); self.assertEqual(len(calls),1)
 
     def test_resume_warning_does_not_erase_queue_acceptance(self):
-        self.assertEqual(self.deliver(lambda *a,**k:SimpleNamespace(returncode=0,stderr='resume failed'))['state'],'queued')
+        class Child: pid=4321
+        calls=[]
+        def popen(argv, **kwargs):
+            calls.append(argv); return Child()
+        self.assertEqual(self.deliver(lambda *a,**k:SimpleNamespace(returncode=0,stderr='resume failed'), popen)['state'],'queued')
         self.assertTrue(self.flow.receipt['resume_warning'])
-        self.assertFalse(self.flow.receipt['actual_execution_verified'])
+        self.assertTrue(self.flow.receipt['actual_execution_verified'])
+        self.assertEqual(self.flow.receipt['resume_pid'], 4321)
+        self.assertEqual(calls[0][0:3], ['codex.exe', 'exec', 'resume'])
 
     def test_archive_or_cwd_refused_before_reservation(self):
         with closing(sqlite3.connect(self.db, isolation_level=None)) as db: db.execute('UPDATE threads SET archived=1')
@@ -126,7 +133,7 @@ class DispatchTests(unittest.TestCase):
         original=self.flow.reserve_handoff
         def reserve(*args):
             result=original(*args)
-            result['handoff']={**result['handoff'],'recipient':'33333333-3333-4333-8333-333333333333'}
+            result['handoff']={**result['handoff'],'recipient':'00000000-0000-0000-0000-000000000000'}
             return result
         self.flow.reserve_handoff=reserve
         result=self.deliver(None)
@@ -134,4 +141,3 @@ class DispatchTests(unittest.TestCase):
 
 
 if __name__=='__main__': unittest.main()
-

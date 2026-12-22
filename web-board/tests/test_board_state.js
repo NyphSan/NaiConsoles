@@ -77,3 +77,7 @@ assert.equal(state.laneToggleLabel(false, 29), '折叠 · 隐藏 29');
  const child = {_kind:'progress', id:'FIXTURE-NEXT', state:'已完成', source_class:'board_review', acceptance:accepted, next:'old generic wait',handoff:{summary:'Owner product review pending',task_ids:[]}};
  assert.equal(state.resolveHandoff(parent,[child]).links[0].matches[0].next, 'Owner product review pending');
 }());
+for (const flag of ['authorized','can_continue']) {
+  const card = {state:'进行中', actual_action:'已实现筛选控件', execution_authorization:{decision:'pause',[flag]:false}};
+  assert.equal(state.classify(card).id,'stopped');
+}

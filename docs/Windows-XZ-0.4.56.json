@@ -1,0 +1,760 @@
+{
+  "archive": "5d14614e524cd31a54fe5dfdfd1510d8943538062bbd5ff5c8efac8aa8e5f6c8",
+  "binary": "2376cd374ce8c2c5ecf573226e563a96975599533f86a5f5eba5bdb705e341bb",
+  "build_files": {
+    "_lzma.vcxproj": "ecd55a553123a8c7754bd8a52c6e12369662afcbdf67d31827cf81b5201b115b",
+    "_lzmamodule.c": "f9688f39d5f304154054d22a19f7601091b6c9e60995cf01885735d0e7e556a1",
+    "get_externals.bat": "d3cfef51d5aa78b6834fa2889b5a0a810e4e1efd0babcf8be988faf9c79fb674",
+    "liblzma.vcxproj": "5bc1f4530e05bd558a2fffcde3e2edaa9580f42392ec944147595535e91a6211",
+    "python.props": "aedc76360937b257d49a1648a117854239000469821a99021d3fcb83106fa00c"
+  },
+  "copying": "bcb02973ef6e87ea73d331b3a80df7748407f17efdb784b61b47e0e610d3bb5c",
+  "inputs": {
+    "src/common/mythread.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "8d0c6391f2b758c3a6f87f16b5f875a0bfeea52131250574b7d57c1903d96b61"
+    },
+    "src/common/sysdefs.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "a1ef310001fa7c63c8590df17577450da3355f8ee09eebb0f09c8e9700bbea55"
+    },
+    "src/common/tuklib_common.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "1f07791b997b9feb81d4b1b56b537114e84030fef7db3cd904215c60fd0cc285"
+    },
+    "src/common/tuklib_config.h": {
+      "kind": "ClInclude",
+      "marker": "manual review",
+      "sha256": "9a60f2a72efab8a1b3dc44d428b8058c3e5cce9f100a6c1a08c7621dec268273"
+    },
+    "src/common/tuklib_cpucores.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "71e8ede828cd93ef7f49b03bb33b52acd3206732e5d2af9274a4914ff501f90e"
+    },
+    "src/common/tuklib_cpucores.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "e2e7a1ad1304be23b2c068608d5c353e0e20b3f5b1d15ef4c080b0bdaa02d136"
+    },
+    "src/common/tuklib_exit.h": {
+      "kind": "additional header for review",
+      "marker": "public domain",
+      "sha256": "f8a93da1333db3b5f44ffc837a8c2f487880c02974bf9eb5c645407e8ecc0e23"
+    },
+    "src/common/tuklib_gettext.h": {
+      "kind": "additional header for review",
+      "marker": "public domain",
+      "sha256": "b2538271af8a1f51bef13b68e793ee69f2d6983892d860b92a535b4aa90b1612"
+    },
+    "src/common/tuklib_integer.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "6e21379be10d125568bf9d3604a2a2f4d7ec8facb768a80d55620fe7e9bd7ad3"
+    },
+    "src/common/tuklib_mbstr.h": {
+      "kind": "additional header for review",
+      "marker": "public domain",
+      "sha256": "838b6d5b9cd0c54bb11f6a4b02c5c723b18c432bfb19cc0269a81e5747ad0560"
+    },
+    "src/common/tuklib_open_stdxxx.h": {
+      "kind": "additional header for review",
+      "marker": "public domain",
+      "sha256": "eda1984d58364eec9949aa49fd110d62b1d3685f7addc6fe4c3f1284bc8dd614"
+    },
+    "src/common/tuklib_physmem.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "2da27bdaf9703705d749dc4a2b79f58b49ceccb1b7e34f388a1afb69cd722d4a"
+    },
+    "src/common/tuklib_physmem.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "dda058f02fcbf14d326acdbddd704c9b1823b3bbd3028fef120b70c5a20a1c02"
+    },
+    "src/common/tuklib_progname.h": {
+      "kind": "additional header for review",
+      "marker": "public domain",
+      "sha256": "9343b38f50a61f695b44ca41d4ad7d363e571eeb72b57729e5e779c3fb943abf"
+    },
+    "src/liblzma/api/lzma.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "322a2137797ba67d4381dd2ebc045bf0280ac052b504e83c20464ce3f33ff355"
+    },
+    "src/liblzma/api/lzma/base.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "b49a0688b71b84bce13e80af2a505bbc98f24f04302ceb6a6c5b8d6840a5a971"
+    },
+    "src/liblzma/api/lzma/bcj.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "485ee1ac185747b6e5324094aa462af194ba3a22a0206314e25f70423045e43d"
+    },
+    "src/liblzma/api/lzma/block.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "6f6935c23c5e34bd0ff9e31998b130f48e54f4794858c0a79cd3dfb8197e660c"
+    },
+    "src/liblzma/api/lzma/check.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "79ef75b06fe389ccbc47ebeea1bb704157a58fe9710ddfbac8a62035359f9ae1"
+    },
+    "src/liblzma/api/lzma/container.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "13fbba65515bed9d108e97cba3227604291545290fec3f11d9f5babcc6811404"
+    },
+    "src/liblzma/api/lzma/delta.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "db9db049ab07363921bf19320174afbab16a1b4d401f797a5b2232dcb89b9d64"
+    },
+    "src/liblzma/api/lzma/filter.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "0c30f1e1271e4bd06e07934b31b76edddbb7d8616e2b8043b36771ade8eb294b"
+    },
+    "src/liblzma/api/lzma/hardware.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "7c9c7fdd29650a730e59281ea38e3826d94b518fa7e23573b9303ac8f3421083"
+    },
+    "src/liblzma/api/lzma/index.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "9eb7451f4d8de7d51a17585b7a86c3b4eb02d00d7e7fc1c390255e34231f3516"
+    },
+    "src/liblzma/api/lzma/index_hash.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "0840c2ae8dedc05a7ffe1597ead131532a8dc03521728d1d38e55da0fa769831"
+    },
+    "src/liblzma/api/lzma/lzma12.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "caf8948b9306d508026cc3bbadea579eb8e75a24c444fdbe9986a4cc01a7b362"
+    },
+    "src/liblzma/api/lzma/stream_flags.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "beba70fa9d83dc6a7fcfae9b1f8d07b3b5acbbdc789f008e63da4206e2434acc"
+    },
+    "src/liblzma/api/lzma/version.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "a334c2e4d0f31e023f78e8582823166e342dfe3f661e28e0c549277aa2843592"
+    },
+    "src/liblzma/api/lzma/vli.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "501ba06a4c33a45d83d830975643bdb646936e9e47fd07124c843453cf9a8776"
+    },
+    "src/liblzma/check/check.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "bea09bd4b782dcf36b674fb5e2583e4fb11023ff3fec4d2824e5a912e5c96ce6"
+    },
+    "src/liblzma/check/check.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "27ccc14df0db6970deb58b9fc261c417e4e24b422f07db353d549b2ac88a69b1"
+    },
+    "src/liblzma/check/crc32_fast.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "d3b5b982d327a91a0afe25aba7762c23309cc08a26d21093536b406c1b7f2f06"
+    },
+    "src/liblzma/check/crc32_table.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "2fb2e88b6e7a2959fc403bad7995468799611f6b294c220338473feed9d226ab"
+    },
+    "src/liblzma/check/crc32_table_be.h": {
+      "generator": "src/liblzma/check/crc32_tablegen.c",
+      "generator_marker": true,
+      "generator_sha256": "baeaadb54ee5faf389210c8de880adc44830b8ce12cf32537c59a8a5b498476b",
+      "kind": "ClInclude",
+      "marker": "generated",
+      "sha256": "d6f2bbb39f07fbc0c166bcec1a11f4680c1d20553f5a12a29bc991bbd3d4213e"
+    },
+    "src/liblzma/check/crc32_table_le.h": {
+      "generator": "src/liblzma/check/crc32_tablegen.c",
+      "generator_marker": true,
+      "generator_sha256": "baeaadb54ee5faf389210c8de880adc44830b8ce12cf32537c59a8a5b498476b",
+      "kind": "ClInclude",
+      "marker": "generated",
+      "sha256": "95fdd8507304a2c07cca6beee871d752a91dfb5a0c6ec290648e582bf562017d"
+    },
+    "src/liblzma/check/crc64_fast.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "fa6090b7079256d61d99bfcbc8e6515b375c824ed485704694225fcbf0ac99d6"
+    },
+    "src/liblzma/check/crc64_table.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "f43dfa10d6cd99b7e9a186e3fa9d3d7cd78ff2965c81b0e86ea51021638e4d08"
+    },
+    "src/liblzma/check/crc64_table_be.h": {
+      "generator": "src/liblzma/check/crc64_tablegen.c",
+      "generator_marker": true,
+      "generator_sha256": "af64bc13735080958a6f9dbab3a24b267dac0bc8f91c4c92149ce76287e08550",
+      "kind": "ClInclude",
+      "marker": "generated",
+      "sha256": "8927164685123fb0f931195973b95c096c32c063aa82815b98609fb3c34f951b"
+    },
+    "src/liblzma/check/crc64_table_le.h": {
+      "generator": "src/liblzma/check/crc64_tablegen.c",
+      "generator_marker": true,
+      "generator_sha256": "af64bc13735080958a6f9dbab3a24b267dac0bc8f91c4c92149ce76287e08550",
+      "kind": "ClInclude",
+      "marker": "generated",
+      "sha256": "dfef9fef2c5b973ad585aa971729dff570f1bf390db12b022f565a411fdf9e04"
+    },
+    "src/liblzma/check/crc_macros.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "e89523a8599be0521986e678c9b7da701199eea43e6d81d448c87f07ed4db9cd"
+    },
+    "src/liblzma/check/sha256.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "c143c38c74222bd1f0ea0e5abd67dbd49c47b1828d59b82bf43786dc56393ec9"
+    },
+    "src/liblzma/common/alone_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "e5e6e3b4f0c05bccfa25c184e4ed4bf3892bff5bf7a2712bf45c7d03730a05cf"
+    },
+    "src/liblzma/common/alone_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "95b4f8e6567076af9651291f98dd145e213e388a8a4ff4ca3dcc5fd361a6f54e"
+    },
+    "src/liblzma/common/alone_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "f4ffc048f65333e9419d0fdd1820d50dcdb8b75f1cde34bc494fd41c3495342e"
+    },
+    "src/liblzma/common/auto_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "ac1f3d719058b4a469ed6d49dda717b26c7ad7d15d74475f8d2cd16d15d8c4ab"
+    },
+    "src/liblzma/common/block_buffer_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "13b954917929088d5205ebef3bf14d0823ef6233deda0ff26f8c0d8e7371f637"
+    },
+    "src/liblzma/common/block_buffer_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "4d4a0fe031353e53baab66056cbfb9d7c5bd323a0546e4a368252e14195d9b2e"
+    },
+    "src/liblzma/common/block_buffer_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "92954e63e2bab41d09acf2cd39ea988639a573724b08acf52192e28895cb9b8c"
+    },
+    "src/liblzma/common/block_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "e82ef1b890c9ab629f7d4387fda44b0261a9db875405f362c266cf502bb90ba3"
+    },
+    "src/liblzma/common/block_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "d067e66c89f066dbe698efae7415143347a44e2d3629bab61bb217b3e3ab49a2"
+    },
+    "src/liblzma/common/block_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "b05ca89a7923d9cc61aee04027e47700302cf81c3b9d983e4c6075efec959510"
+    },
+    "src/liblzma/common/block_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "2595cc5c2f67a57a574356cbec5d5d1b90ca6c6e9f431a4364067acd5d3e6632"
+    },
+    "src/liblzma/common/block_header_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "d2117fbed46de9ac1dbf579f7c80bd1121c810634f9911cfd1b0d4d8c33b01fa"
+    },
+    "src/liblzma/common/block_header_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "5db3b290d428d0f4540a0e1f8c6462f32d23fb1f6a920cf791e1e5de698fd6e7"
+    },
+    "src/liblzma/common/block_util.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "5dbd19c805b24db3d8ed17b778ae9ff4c1d30a69730c1f742a67f8e5d43db9de"
+    },
+    "src/liblzma/common/common.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "d56f91b658dac88a731ae78bfe825519ddf7d20dbd8fa02e3b97c5353307aa1f"
+    },
+    "src/liblzma/common/common.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "a3f7e30eddf1e2913399fb2ac90af32099d387cb691c363d12c09b68138611eb"
+    },
+    "src/liblzma/common/easy_buffer_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "3d66fc8b3788e815a2167460f312fe45725d1bba6a3c23e5977a1727eaa33964"
+    },
+    "src/liblzma/common/easy_decoder_memusage.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "f2daa4675f914f503f28df798ba5c2c5fbbc0a94b08cc305e9c6645569cb8c7d"
+    },
+    "src/liblzma/common/easy_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "331416f038afe091a920e629db9f3f3b594fae05705354e0ba1e8ae5fc4a6ca6"
+    },
+    "src/liblzma/common/easy_encoder_memusage.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "ac313566ecc7062a84014457be28bf046b29be2bf9a036c8b6fb49c57b3182d1"
+    },
+    "src/liblzma/common/easy_preset.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "65ea57b839e0ec864fb26f38ba66a8a0d2070dec63a821b1a1665273ed0b2738"
+    },
+    "src/liblzma/common/easy_preset.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "0e0bcf762c76499d86a6bfb7ae11ecf5be4d50efe8339096e69a605f2fac1b32"
+    },
+    "src/liblzma/common/filter_buffer_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "5fe3edd0cc5641463840775aba4ced9027da9e91ae50edd8eadf14a3bc1fb94e"
+    },
+    "src/liblzma/common/filter_buffer_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "eddc23cd0e0fcb0e4cd5b66c2878d580adf9bc1b6dfa1818e77c4488b9853203"
+    },
+    "src/liblzma/common/filter_common.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "39e17b0e805300649115a22123ac6cf40b21132726c9591b5deac5d6c1a3a2e4"
+    },
+    "src/liblzma/common/filter_common.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "8a0ec327fef13785df9d2281d79d11c2d3a549e30b80008fb2572c629fd8156d"
+    },
+    "src/liblzma/common/filter_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "23e163711327e49d82f0e3677ea3579233a050acc1dd835b06c8da496e2c3709"
+    },
+    "src/liblzma/common/filter_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "a047226c79d6375a2ddb77d6292acf7c8d6fb604c328bbf04698958090c88472"
+    },
+    "src/liblzma/common/filter_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "384b83831d1f1fa75fef39281dd7a1f5325a7c4c23f06d24f149e8b4dd75f3e0"
+    },
+    "src/liblzma/common/filter_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "2b6a90f9054d6b34dc0e42846bfaf7fa816a04ca531421b19fc6118ae2c83617"
+    },
+    "src/liblzma/common/filter_flags_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "fe9cd544195e038010a31ba5f5b3f9f5e1d412f1ee315d231f87948df6df2124"
+    },
+    "src/liblzma/common/filter_flags_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "4004439569af02d39327582bd06240baf2a2b76b43a5cda32eb502e602313cee"
+    },
+    "src/liblzma/common/hardware_cputhreads.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "f017cc4bec6f5e922e58c58d240b5432a0375874c221e09d95a3af0be30c224f"
+    },
+    "src/liblzma/common/hardware_physmem.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "5c5f03da99f54119271f11fd352f9abc6915ae0e84d9c677a09960184691ae2e"
+    },
+    "src/liblzma/common/index.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "c6e05bad497341838304ac552bc59c34a7c5c946499d7ab737a93d7930bd30a4"
+    },
+    "src/liblzma/common/index.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "57f38ebcb497405b4efd510579678a891873143c65c7d6a6bbc8e3764e4c62d6"
+    },
+    "src/liblzma/common/index_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "927b50f2e8fbd06bd30fa4badca235791706dedb02903a5f6d7d727e3bacb6c2"
+    },
+    "src/liblzma/common/index_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "07bb53b6d65e0fa43b683def95623f2330000461f32552dfc55fdb7cf0bcf070"
+    },
+    "src/liblzma/common/index_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "d90e2aa654e0c78a3cc43f3bd2628fa2d208e76c0c9b1d1449e53830fda03bf7"
+    },
+    "src/liblzma/common/index_hash.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "154f56d958ed4d2a1ed335103b141ae0adedbbdffad11751a2d000fdf95a51d8"
+    },
+    "src/liblzma/common/memcmplen.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "2aadfce95d37c1b5e7cfd7e63c8fab46057c659dacecd3a62171fc258ba6ddcd"
+    },
+    "src/liblzma/common/outqueue.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "78b30911bd1b7cfde10f3c59e8827850539f5411cfbdeaf3f830c0a34863ed73"
+    },
+    "src/liblzma/common/outqueue.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "9355e10fbd2d9fbf9413ec2d0925729907599063a2a8980abd6cbc6288d38f4a"
+    },
+    "src/liblzma/common/stream_buffer_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "ac2e5511d2833f9a00c3199e2eab458d560800c34ebc6ec9cc78a2cf7da5df4a"
+    },
+    "src/liblzma/common/stream_buffer_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "1908b3c0078e9624cdfe72df4935c638a01064a4992d8c18ee96b1cf86edc75b"
+    },
+    "src/liblzma/common/stream_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "44be602e82f26ebc9e4be1cd35b3b302f9403be39f403d01283d14bcab95ac7b"
+    },
+    "src/liblzma/common/stream_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "1d8b599273cfc339d14bc03fb6d729d03f1045c3237ad34d607e0eb9ff96dab9"
+    },
+    "src/liblzma/common/stream_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "724f757f11b55c7a5a8e53973340b7af02a8f7adf0753e80759b90c36b15ad14"
+    },
+    "src/liblzma/common/stream_encoder_mt.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "8263b11155fb40ddf488115f441c3b088344e4ac600a8504c70e2d415b083317"
+    },
+    "src/liblzma/common/stream_flags_common.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "c23cc834a730ca0141f6569ed8717c2285a0b6c4dc63930f4d8ae2cdcbd853db"
+    },
+    "src/liblzma/common/stream_flags_common.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "e0287a3d2bfb9abb974f4ee4ce67cf67b6adf1015bed7e9ccf92b7d8715aa878"
+    },
+    "src/liblzma/common/stream_flags_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "b68b73934483ace759d0742b54393d81f09580850627969d15116ec055b00780"
+    },
+    "src/liblzma/common/stream_flags_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "a24795cbbeb30cd9559bac7422d1f6852ed952cf652d44c902fcc2e2dd4682c6"
+    },
+    "src/liblzma/common/vli_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "544fcdcc765d6ba5366b5cc6b0d1874a21c9de41fbf75aa10e9de75f07fade23"
+    },
+    "src/liblzma/common/vli_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "a29a42274cb4e997b20e7ff4ad17d8f464cfc402ff7ea23a020279059e86e971"
+    },
+    "src/liblzma/common/vli_size.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "84970cb87f840b317f1218fba9068d30013f8dd2f42e4bfac163d894229e9259"
+    },
+    "src/liblzma/delta/delta_common.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "d1de035aa8485f85c8b288eec876b743357fd5fbed0c14267443307ae9e6337f"
+    },
+    "src/liblzma/delta/delta_common.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "ab0687c451cad4e5a831686f579ae51579cb5c35826db73688871ab1ebd3bb2a"
+    },
+    "src/liblzma/delta/delta_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "63e17891320b3593233502d4b3874e0645b3941e3541ba46f4b9d5bbe7649c13"
+    },
+    "src/liblzma/delta/delta_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "a5cff12597923e2481e8fb2988b67fa4659a407199824eba2f0206bda47d7268"
+    },
+    "src/liblzma/delta/delta_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "eace1e85192db49ebe7ec89d633a99a65e416920f863e401e62697401335544d"
+    },
+    "src/liblzma/delta/delta_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "2bcd0e2fb30f4b5ce3e5acb6df5eeb1c95024fbff8b52e2586dd226243a3f228"
+    },
+    "src/liblzma/delta/delta_private.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "fd00f847e99b88a031182a3b5d52f4f8957aedadd10a96c1e7012edbe4a135d9"
+    },
+    "src/liblzma/lz/lz_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "9dcc1265c825d5c35597057bce0f7458afd59680bd96bb8ed63f225d605ad95d"
+    },
+    "src/liblzma/lz/lz_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "d2b8d43803f39c846fe0c685740e26366a8d4579f8d5687f0ed719cbf125d0c7"
+    },
+    "src/liblzma/lz/lz_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "7eff05d3d25136db679cb72b3c90fe2e3090cd6d791e6c24d6bb57782a71d3e0"
+    },
+    "src/liblzma/lz/lz_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "64ff40bdc990a3921b6d3678627d8bd26e4032e42a8a9559e370c369d633a53a"
+    },
+    "src/liblzma/lz/lz_encoder_hash.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "cfb15b8e9d7c217ecc747274bd9b7991465396c30468d5fb3d851c720278663f"
+    },
+    "src/liblzma/lz/lz_encoder_hash_table.h": {
+      "generator": "src/liblzma/check/crc32_tablegen.c",
+      "generator_marker": true,
+      "generator_sha256": "baeaadb54ee5faf389210c8de880adc44830b8ce12cf32537c59a8a5b498476b",
+      "kind": "ClInclude",
+      "marker": "generated",
+      "sha256": "494d503e26cf1fd2cc08ebfc7bc9f96a2c56e8e9bfba6f86eef63e4add744f2f"
+    },
+    "src/liblzma/lz/lz_encoder_mf.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "7d5d4eb0197b3ac31cd875f8bbe14b1a3f5c5ff97757ee28f455d494665578b7"
+    },
+    "src/liblzma/lzma/fastpos.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "30e1360c22ea8fd981dcaa717b4751b60ebbcc8b2804b5503a64d8e0475b0c63"
+    },
+    "src/liblzma/lzma/fastpos_table.c": {
+      "generator": "src/liblzma/lzma/fastpos_tablegen.c",
+      "generator_marker": true,
+      "generator_sha256": "53f06e9a29ddfd284ed7e6b38c3976178cd5bf77894a85b36ea8af5fc96e4898",
+      "kind": "ClCompile",
+      "marker": "generated",
+      "sha256": "d2fba7f634dd93ba6d1a12e26a8292e96a9c71090c94364e47b43e4d8ee642ab"
+    },
+    "src/liblzma/lzma/lzma2_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "050f697c891dbc20e1a8b46e29d1b2d8cd5c52e9f39e927e474cfd85c574ce64"
+    },
+    "src/liblzma/lzma/lzma2_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "ce79b5baa8062e63078114778a920203ad9c35e351f281999682b60106f3ad2d"
+    },
+    "src/liblzma/lzma/lzma2_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "65c815a5f2ae106a04fadbd301d8bd1dedc52aef6815fac84a97933866640c4a"
+    },
+    "src/liblzma/lzma/lzma2_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "8558aedaed67c0b2282ee69f97aa9f95a8d19562475b0cbe93c9539cc2098b3f"
+    },
+    "src/liblzma/lzma/lzma_common.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "636451ae1ebcc87d8d878b528cc242800f88def0e609aec6ecef5384b0932389"
+    },
+    "src/liblzma/lzma/lzma_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "74fe03a17315028200101a559d33fb3ae1bc93c15bf7bbb96cab3c0b7af27cf6"
+    },
+    "src/liblzma/lzma/lzma_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "6b455583a68834f3e31aa81d6620b27fd44885bde72decf4ef52a05c4c66e19f"
+    },
+    "src/liblzma/lzma/lzma_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "631260dccf7eefcfeca035f1c7d3132c08da708773456d7fbc273ab1b01b92de"
+    },
+    "src/liblzma/lzma/lzma_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "2ca6d3683107f4575c227e1d2a525db81c691a5b7ebc1140bc381484ca4e58d2"
+    },
+    "src/liblzma/lzma/lzma_encoder_optimum_fast.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "985b0b9ba50af0605cfe4028e177315dc156a64653dc0318344552ddcb9e3087"
+    },
+    "src/liblzma/lzma/lzma_encoder_optimum_normal.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "931f4bb069addbf91d6f70ef932bc72e73bd3f81159dfbe0783f382b5de4f9f2"
+    },
+    "src/liblzma/lzma/lzma_encoder_presets.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "d3ad6260bafdc8d12319f6548231a332f6509f61ce35222e83bd8ed33065242f"
+    },
+    "src/liblzma/lzma/lzma_encoder_private.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "836652a5986f927cb3673a8f5c184d8ccd3db80964ad975d4c540e6dc7d57f6c"
+    },
+    "src/liblzma/rangecoder/price.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "d11cf3ae775f7809c909e3a60c5b9d3f2d3f1a8ff90b6320a236d955cf3dd15f"
+    },
+    "src/liblzma/rangecoder/price_table.c": {
+      "generator": "src/liblzma/rangecoder/price_tablegen.c",
+      "generator_marker": true,
+      "generator_sha256": "de6b7374b7c208faf7782232229886f5d944dbb98ad7d30a423c37036feab56d",
+      "kind": "ClCompile",
+      "marker": "generated",
+      "sha256": "916cf099a79c5c68505c090fbf8a2e76a61c2cea83c6f158271eae0e657fe9ca"
+    },
+    "src/liblzma/rangecoder/range_common.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "16f9ad3759ca96114cad0eda7639ec40a1fbe24b02853f96e8fb3ee9ae79aaab"
+    },
+    "src/liblzma/rangecoder/range_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "e8063a1782bd85f9a7f94f5b5e1114622cb30c842c09fd2c657793d0edfae8c2"
+    },
+    "src/liblzma/rangecoder/range_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "6a43ce6dfb706662419b2246e1c21e6e90e8f5ba2e1e0a8a049533ea4df7bda3"
+    },
+    "src/liblzma/simple/arm.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "a7b84c941457447430232b8eb9c01585087586a43abc35e3ab073d2ab322e104"
+    },
+    "src/liblzma/simple/armthumb.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "888400874c918fd8b2da09fb852c872cf23d158addf02a823b7cdbee6ee7a83c"
+    },
+    "src/liblzma/simple/ia64.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "101678169e4127a327f50fe0ea155373b17a66a24e41d78ebc0d8a8e47e8f195"
+    },
+    "src/liblzma/simple/powerpc.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "ee987a4014b7bf9c1651c88072eb47b488cf0852e86eeffc7620893396ff6ab6"
+    },
+    "src/liblzma/simple/simple_coder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "c85b18db85a5eec394478b7b7fe34dc5c613ff450e54d79b69c2abfcb31c9379"
+    },
+    "src/liblzma/simple/simple_coder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "c8301307e370fcb40feba74c55c62ba50c4f29fe1242c822de09665a75512a3b"
+    },
+    "src/liblzma/simple/simple_decoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "cd081315a4506b691fbc89f6988cdc128b7521f2103944b3bc462c1c994df15c"
+    },
+    "src/liblzma/simple/simple_decoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "22c1d4850a392672ea50b72c8e60c5891dc3c9429715124408eef4c649f4a6e0"
+    },
+    "src/liblzma/simple/simple_encoder.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "20927a94da74d6070978e34c319d38f4385e640e290513aa745b1971fe9281af"
+    },
+    "src/liblzma/simple/simple_encoder.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "bf61a79557c59ecb60489e07ff3fd4cb2e0eb226670e3b3ed3ed86f9aa4b34e9"
+    },
+    "src/liblzma/simple/simple_private.h": {
+      "kind": "ClInclude",
+      "marker": "public domain",
+      "sha256": "89d35ed2633465ecfd589d1a69442083eb80f0e1027725968411258a86204938"
+    },
+    "src/liblzma/simple/sparc.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "8bd89686c31c4700541f236239612e4bc91bb1346c2efd7074e032e98da6845d"
+    },
+    "src/liblzma/simple/x86.c": {
+      "kind": "ClCompile",
+      "marker": "public domain",
+      "sha256": "626b1f1ed6c87aff949adfc3961832080a991f35a2818b81602e08993a49aa72"
+    },
+    "windows/vs2019/config.h": {
+      "kind": "ClInclude",
+      "marker": "manual review",
+      "sha256": "d88a1fbccab201af3105a41be90192b6252e80c9a3c940aafce7f976b87b7eba"
+    }
+  }
+}

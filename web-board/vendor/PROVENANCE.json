@@ -6,5 +6,49 @@
     "jkanban.min.js",
     "jkanban.min.css",
     "LICENSE-jkanban"
-  ]
+  ],
+  "sha256": {
+    "jkanban.min.css": "bd1842765d04f9803d6f7b2ce639bf81eb5efed2fd5b4d3ec1c9edb4f1f58b2b",
+    "jkanban.min.js": "8fc23057ce8d4e6763494844e67567707fc3d82808fad58cea7dd378fac32f82",
+    "LICENSE-dragula": "e65e907396d739404ef3e56798ac16ef29c448f3d20d8b8516e8fe44d3f0e5e8",
+    "LICENSE-jkanban": "e03ba41d7fab20700769fe4118bab50d800cb74f990353a05d2f5fff1c228363"
+  },
+  "dragula_packages": {
+    "dragula": {
+      "version": "3.7.3",
+      "url": "https://registry.npmjs.org/dragula/-/dragula-3.7.3.tgz",
+      "sha256": "f6c3c58914f9dc1a8783c5a0c4c127bdf3c96935ae39fd1640ebaf7e1ade8a4f",
+      "notice": "package/license"
+    },
+    "contra": {
+      "version": "1.9.4",
+      "url": "https://registry.npmjs.org/contra/-/contra-1.9.4.tgz",
+      "sha256": "e7883891a0289287bb17a8f1b8b68a89865d61ca7a8236a7b9bb360be1aecbbf",
+      "notice": "package/LICENSE"
+    },
+    "atoa": {
+      "version": "1.0.0",
+      "url": "https://registry.npmjs.org/atoa/-/atoa-1.0.0.tgz",
+      "sha256": "a61f1ebe3dbbe131b609613567429df02b4498ae73d4072ea4d46c89282ad81c",
+      "notice": "package/license"
+    },
+    "ticky": {
+      "version": "1.0.1",
+      "url": "https://registry.npmjs.org/ticky/-/ticky-1.0.1.tgz",
+      "sha256": "9a241a036db163ceb861eac506999e5c61ca6b94a7e6ba87ba641f852c721909",
+      "notice": "package/license"
+    },
+    "crossvent": {
+      "version": "1.5.5",
+      "url": "https://registry.npmjs.org/crossvent/-/crossvent-1.5.5.tgz",
+      "sha256": "7a19f3cb5858900bdde0187326f385a9da415b409e763cc7cf614cea69df8189",
+      "notice": "package/LICENSE"
+    },
+    "custom-event": {
+      "version": "1.0.1",
+      "url": "https://registry.npmjs.org/custom-event/-/custom-event-1.0.1.tgz",
+      "sha256": "f2d296db45adc732290bd2d72101700e2b998814c3315b8663d0795c51bdb7e1",
+      "notice": "package/LICENSE"
+    }
+  }
 }

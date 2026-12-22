@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import stat
@@ -14,7 +15,7 @@ import sys
 import time
 import uuid
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 
 class WorkflowError(Exception):
@@ -45,6 +46,8 @@ class Workflow:
 
     REQUIRED = {"task_id", "scope_version", "worker", "acceptor", "dependencies", "artifact_root", "package_ref"}
     PACKAGE_SPEC_KEYS = {"goal", "inputs", "acceptance", "write_bounds", "next_action"}
+    PROPOSAL_TYPES = {"feature", "bug", "optimization", "followup"}
+    PROPOSAL_PRIORITIES = {"low", "normal", "high", "urgent"}
 
     def __init__(self, state_path: str | os.PathLike[str]):
         if not state_path:
@@ -109,6 +112,19 @@ class Workflow:
                     updated_at REAL NOT NULL,
                     PRIMARY KEY(role,thread_id)
                 )""")
+                db.execute("""CREATE TABLE IF NOT EXISTS workflow_task_proposals (
+                    proposal_id TEXT PRIMARY KEY,
+                    proposer TEXT NOT NULL,
+                    proposal_type TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    decision TEXT,
+                    decided_by TEXT,
+                    decided_at REAL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                )""")
                 db.execute("""CREATE TRIGGER IF NOT EXISTS workflow_events_no_update
                               BEFORE UPDATE ON workflow_events BEGIN
                               SELECT RAISE(ABORT,'workflow_events is append-only'); END""")
@@ -163,7 +179,12 @@ class Workflow:
         if row is None:
             # Existing and legacy packages keep their established authorization.
             return True, None
-        payload = json.loads(row["payload"])
+        try:
+            payload = json.loads(row["payload"])
+        except (ValueError, TypeError, RecursionError):
+            raise ContractError("Invalid execution authorization record") from None
+        if not isinstance(payload, dict) or payload.get("decision") not in ("pause", "resume", "cancel"):
+            raise ContractError("Invalid execution authorization record")
         return payload.get("decision") == "resume", {
             "event_seq": row["event_seq"], "event_id": row["event_id"],
             "package_generation": row["package_generation"], "actor": row["actor"], **payload,
@@ -336,65 +357,77 @@ class Workflow:
                        package_generation: int, artifact_path: str, content: str,
                        *, allowed_paths: set[str] | None = None) -> dict[str, Any]:
         """Atomically authorize and create one bounded file while holding the workflow write transaction."""
-        relative = self._entry_path(artifact_path, "artifact_path")
-        if not isinstance(content, str) or len(content.encode("utf-8")) > 1_048_576:
-            raise ContractError("artifact content must be text of at most 1 MiB")
-        db = self._tx()
-        created: Path | None = None
+        with self._artifact_transaction() as (db, rollback):
+            return self._write_artifact(db, rollback, task_id, actor, token, scope_version,
+                                        package_generation, artifact_path, content, allowed_paths=allowed_paths)
+
+    @contextmanager
+    def _artifact_transaction(self):
+        # Keep compensation live through the result handoff and the SQLite commit.
+        with closing(self._tx()) as db, ExitStack() as rollback:
+            yield db, rollback
+            db.commit()
+            rollback.pop_all()
+
+    @staticmethod
+    def _remove_created_artifact(target: Path, created: os.stat_result) -> None:
         try:
-            row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-            if row is None:
-                raise ContractError("unknown task_id")
-            if row["scope_version"] != scope_version or row["package_generation"] != package_generation:
-                raise WorkflowError("artifact write is stale for current scope or generation")
-            owned = self._owned(db, task_id, actor, token, time.time())
-            authorization = self._authorization_result(db, owned, "write", actor, token, time.time())
-            if not authorization["allowed"]:
-                raise WorkflowError(authorization["reason"])
-            payload = _json(row["payload"], "task payload")
-            spec = payload.get("package_spec") or {}
-            bounds = spec.get("write_bounds", []) if isinstance(spec, dict) else []
-            normalized_bounds = [self._entry_path(bound, "write_bound") for bound in bounds
-                                 if isinstance(bound, str) and bound.strip()]
-            if not any(relative == bound or relative.startswith(bound.rstrip("/") + "/")
-                       for bound in normalized_bounds):
-                raise ContractError("artifact is outside package write_bounds")
-            if allowed_paths is not None and relative not in allowed_paths:
-                raise ContractError("artifact is outside controlled execution allowlist")
-            root = self._reject_reparse(Path(row["artifact_root"]))
-            root = root.resolve(strict=True)
-            target = root.joinpath(*PurePosixPath(relative).parts)
-            self._reject_reparse(target, allow_missing_leaf=True)
-            target.parent.resolve(strict=True).relative_to(root)
-            if target.exists():
-                raise ContractError("artifact overwrite refused")
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-            descriptor = os.open(target, flags, 0o600)
-            created = target
-            data = content.encode("utf-8")
-            with os.fdopen(descriptor, "wb", closefd=True) as stream:
+            if os.path.samestat(created, target.lstat()):
+                target.unlink()
+        except FileNotFoundError:
+            pass
+
+    def _write_artifact(self, db: sqlite3.Connection, rollback: ExitStack, task_id: str,
+                        actor: str, token: str, scope_version: str, package_generation: int,
+                        artifact_path: str, content: str, *,
+                        allowed_paths: set[str] | None = None) -> dict[str, Any]:
+        relative = self._entry_path(artifact_path, "artifact_path")
+        data = content.encode("utf-8") if isinstance(content, str) else None
+        if data is None or len(data) > 1_048_576:
+            raise ContractError("artifact content must be text of at most 1 MiB")
+        row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        if row is None:
+            raise ContractError("unknown task_id")
+        if row["scope_version"] != scope_version or row["package_generation"] != package_generation:
+            raise WorkflowError("artifact write is stale for current scope or generation")
+        owned = self._owned(db, task_id, actor, token, time.time())
+        authorization = self._authorization_result(db, owned, "write", actor, token, time.time())
+        if not authorization["allowed"]:
+            raise WorkflowError(authorization["reason"])
+        payload = _json(row["payload"], "task payload")
+        spec = payload.get("package_spec") or {}
+        bounds = spec.get("write_bounds", []) if isinstance(spec, dict) else []
+        normalized_bounds = [self._entry_path(bound, "write_bound") for bound in bounds
+                             if isinstance(bound, str) and bound.strip()]
+        if not any(relative == bound or relative.startswith(bound.rstrip("/") + "/")
+                   for bound in normalized_bounds):
+            raise ContractError("artifact is outside package write_bounds")
+        if allowed_paths is not None and relative not in allowed_paths:
+            raise ContractError("artifact is outside controlled execution allowlist")
+        root = self._reject_reparse(Path(row["artifact_root"])).resolve(strict=True)
+        target = root.joinpath(*PurePosixPath(relative).parts)
+        self._reject_reparse(target, allow_missing_leaf=True)
+        target.parent.resolve(strict=True).relative_to(root)
+        if target.exists():
+            raise ContractError("artifact overwrite refused")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        descriptor = os.open(target, flags, 0o600)
+        try:
+            rollback.callback(self._remove_created_artifact, target, os.fstat(descriptor))
+            with os.fdopen(descriptor, "wb", closefd=False) as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            digest = hashlib.sha256(data).hexdigest()
-            event_id = self._append_event(db, task_id, package_generation, "artifact_write", actor,
-                                          {"scope_version": scope_version, "path": relative,
-                                           "size": len(data), "sha256": digest}, time.time())
-            db.commit()
-            return {"task_id": task_id, "path": relative, "size": len(data),
-                    "sha256": digest, "event_id": event_id}
-        except Exception:
-            db.rollback()
-            if created is not None:
-                try:
-                    created.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            raise
         finally:
-            db.close()
+            os.close(descriptor)
+        digest = hashlib.sha256(data).hexdigest()
+        event_id = self._append_event(db, task_id, package_generation, "artifact_write", actor,
+                                      {"scope_version": scope_version, "path": relative,
+                                       "size": len(data), "sha256": digest}, time.time())
+        return {"task_id": task_id, "path": relative, "size": len(data),
+                "sha256": digest, "event_id": event_id}
 
     def original_entry_readback(self, task_id: str, actor: str, scope_version: str,
                                 package_generation: int, evidence_type: str,
@@ -701,6 +734,18 @@ class Workflow:
                 "write_bounds": list(value["write_bounds"])}
 
     @staticmethod
+    def same_identity(left: str, right: str) -> bool:
+        """Compare Windows SID spellings for separation of duties, never to grant access."""
+        if left == right:
+            return True
+        def sid(value):
+            match = re.fullmatch(r"(?:win:)?s-1-([0-9]+(?:-[0-9]+)+)", value.strip(), re.I | re.ASCII)
+            if match:
+                return tuple(part.lstrip("0") or "0" for part in match[1].split("-"))
+        key = sid(left)
+        return key is not None and key == sid(right)
+
+    @staticmethod
     def _payload(payload: dict[str, Any], *, allow_package_spec: bool = False) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise ContractError("task contract must be a JSON object")
@@ -712,7 +757,7 @@ class Workflow:
         for key in ("task_id", "scope_version", "worker", "acceptor", "artifact_root", "package_ref"):
             if not isinstance(payload[key], str) or not payload[key].strip():
                 raise ContractError(f"{key} must be a non-empty string")
-        if payload["worker"] == payload["acceptor"]:
+        if Workflow.same_identity(payload["worker"], payload["acceptor"]):
             raise ContractError("worker and acceptor must be distinct identities")
         deps = payload["dependencies"]
         if not isinstance(deps, list) or any(not isinstance(x, str) or not x for x in deps):
@@ -804,6 +849,173 @@ class Workflow:
         finally:
             db.close()
 
+    def propose_package(self, payload: dict[str, Any], proposer: str,
+                        proposal_type: str = "feature", priority: str = "normal",
+                        proposal_id: str | None = None) -> dict[str, Any]:
+        """Record a role-discovered task without bypassing owner confirmation.
+
+        Proposals are deliberately separate from executable tasks.  A role may
+        report a feature, bug, optimization, or follow-up, but only the named
+        acceptor can promote it through ``promote_proposal`` into the normal
+        submitted state.
+        """
+        if not isinstance(proposer, str) or not proposer.strip():
+            raise ContractError("proposer is required")
+        if proposal_type not in self.PROPOSAL_TYPES:
+            raise ContractError("proposal_type must be feature, bug, optimization or followup")
+        if priority not in self.PROPOSAL_PRIORITIES:
+            raise ContractError("priority must be low, normal, high or urgent")
+        if proposal_id is None:
+            proposal_id = "proposal:" + uuid.uuid4().hex
+        if not isinstance(proposal_id, str) or not proposal_id.strip() or len(proposal_id) > 300:
+            raise ContractError("proposal_id must be a non-empty string")
+        p = self._payload(payload, allow_package_spec=True)
+        encoded = canonical(p)
+        now = time.time()
+        db = self._tx()
+        try:
+            existing = db.execute("SELECT * FROM workflow_task_proposals WHERE proposal_id=?",
+                                 (proposal_id,)).fetchone()
+            if existing:
+                if (existing["payload"], existing["proposer"], existing["proposal_type"], existing["priority"]) != \
+                   (encoded, proposer, proposal_type, priority):
+                    raise ContractError("proposal_id already exists with different content")
+                db.commit()
+                return {"proposal_id": proposal_id, "status": existing["status"], "idempotent": True,
+                        "decision": existing["decision"]}
+            db.execute("""INSERT INTO workflow_task_proposals(
+                proposal_id,proposer,proposal_type,priority,payload,status,created_at,updated_at)
+                VALUES(?,?,?,?,?,'proposed',?,?)""",
+                       (proposal_id, proposer.strip(), proposal_type, priority, encoded, now, now))
+            event_id = self._append_event(db, "", 0, "proposal_submitted", proposer.strip(),
+                                          {"proposal_id": proposal_id, "proposal_type": proposal_type,
+                                           "priority": priority, "task_id": p["task_id"],
+                                           "acceptor": p["acceptor"]}, now)
+            db.commit()
+            return {"proposal_id": proposal_id, "status": "proposed", "idempotent": False,
+                    "event_id": event_id, "task_id": p["task_id"], "acceptor": p["acceptor"]}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def promote_proposal(self, proposal_id: str, actor: str) -> dict[str, Any]:
+        """Promote a proposal only after the named acceptor explicitly confirms it."""
+        if not isinstance(proposal_id, str) or not proposal_id.strip():
+            raise ContractError("proposal_id is required")
+        if not isinstance(actor, str) or not actor.strip():
+            raise ContractError("actor is required")
+        db = self._tx()
+        now = time.time()
+        try:
+            proposal = db.execute("SELECT * FROM workflow_task_proposals WHERE proposal_id=?",
+                                  (proposal_id,)).fetchone()
+            if proposal is None:
+                raise ContractError("unknown proposal_id")
+            payload = json.loads(proposal["payload"])
+            p = self._payload(payload, allow_package_spec=True)
+            if actor != p["acceptor"]:
+                raise ContractError("only the named acceptor may promote a proposal")
+            if proposal["status"] == "promoted":
+                row = db.execute("SELECT * FROM tasks WHERE task_id=?", (p["task_id"],)).fetchone()
+                db.commit()
+                return {"proposal_id": proposal_id, "task_id": p["task_id"],
+                        "status": row["status"] if row else "submitted", "idempotent": True}
+            if proposal["status"] != "proposed":
+                raise WorkflowError(f"cannot promote proposal from status {proposal['status']}")
+            existing = db.execute("SELECT task_id FROM tasks WHERE task_id=?", (p["task_id"],)).fetchone()
+            if existing:
+                raise ContractError("task_id already exists; proposal remains proposed")
+            for dep in p["dependencies"]:
+                if not db.execute("SELECT 1 FROM tasks WHERE task_id=?", (dep,)).fetchone():
+                    raise ContractError(f"unknown dependency: {dep}")
+            db.execute("""INSERT INTO tasks(task_id,payload,status,worker,acceptor,scope_version,
+                artifact_root,dependencies,package_ref,package_generation,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,1,?,?)""",
+                       (p["task_id"], canonical(p), "submitted", p["worker"], p["acceptor"],
+                        p["scope_version"], p["artifact_root"], canonical(p["dependencies"]),
+                        p["package_ref"], now, now))
+            row = db.execute("SELECT * FROM tasks WHERE task_id=?", (p["task_id"],)).fetchone()
+            submitted_event = self._append_event(db, p["task_id"], 1, "submitted", actor,
+                                                 {"scope_version": p["scope_version"],
+                                                  "package_spec": p["package_spec"],
+                                                  "source_proposal_id": proposal_id}, now)
+            handoff = self._ready_handoff(db, row, submitted_event, now) if self._dependencies_accepted(db, row) else None
+            decision = canonical({"decision": "promote", "task_id": p["task_id"],
+                                  "source_proposal_id": proposal_id})
+            db.execute("""UPDATE workflow_task_proposals SET status='promoted',decision=?,
+                        decided_by=?,decided_at=?,updated_at=? WHERE proposal_id=?""",
+                       (decision, actor, now, now, proposal_id))
+            event_id = self._append_event(db, "", 0, "proposal_promoted", actor,
+                                          {"proposal_id": proposal_id, "task_id": p["task_id"]}, now)
+            db.commit()
+            return {"proposal_id": proposal_id, "task_id": p["task_id"], "status": "submitted",
+                    "idempotent": False, "event_id": event_id, "handoff": handoff}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def reject_proposal(self, proposal_id: str, actor: str, reason: str) -> dict[str, Any]:
+        if not isinstance(proposal_id, str) or not proposal_id.strip():
+            raise ContractError("proposal_id is required")
+        if not isinstance(actor, str) or not actor.strip() or not isinstance(reason, str) or not reason.strip():
+            raise ContractError("actor and reason are required")
+        db = self._tx(); now = time.time()
+        try:
+            proposal = db.execute("SELECT * FROM workflow_task_proposals WHERE proposal_id=?", (proposal_id,)).fetchone()
+            if proposal is None:
+                raise ContractError("unknown proposal_id")
+            payload = json.loads(proposal["payload"])
+            if actor != payload["acceptor"]:
+                raise ContractError("only the named acceptor may reject a proposal")
+            if proposal["status"] == "rejected":
+                db.commit()
+                return {"proposal_id": proposal_id, "status": "rejected", "idempotent": True}
+            if proposal["status"] != "proposed":
+                raise WorkflowError(f"cannot reject proposal from status {proposal['status']}")
+            decision = canonical({"decision": "reject", "reason": reason.strip()})
+            db.execute("""UPDATE workflow_task_proposals SET status='rejected',decision=?,
+                        decided_by=?,decided_at=?,updated_at=? WHERE proposal_id=?""",
+                       (decision, actor, now, now, proposal_id))
+            event_id = self._append_event(db, "", 0, "proposal_rejected", actor,
+                                          {"proposal_id": proposal_id, "reason": reason.strip()}, now)
+            db.commit()
+            return {"proposal_id": proposal_id, "status": "rejected", "idempotent": False,
+                    "event_id": event_id}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def list_proposals(self, status: str = "pending", limit: int = 100) -> list[dict[str, Any]]:
+        if status not in ("pending", "proposed", "promoted", "rejected", "all"):
+            raise ContractError("invalid proposal status")
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ContractError("limit must be 1..500")
+        query = "SELECT * FROM workflow_task_proposals"
+        args: tuple[Any, ...] = ()
+        if status == "pending":
+            query += " WHERE status='proposed'"
+        elif status != "all":
+            query += " WHERE status=?"; args = (status,)
+        query += " ORDER BY updated_at DESC,proposal_id LIMIT ?"; args = (*args, limit)
+        with closing(self._connect()) as db:
+            out = []
+            for row in db.execute(query, args).fetchall():
+                payload = json.loads(row["payload"]); spec = payload.get("package_spec", {})
+                out.append({"proposal_id": row["proposal_id"], "status": row["status"],
+                            "proposer": row["proposer"], "proposal_type": row["proposal_type"],
+                            "priority": row["priority"], "task_id": payload.get("task_id"),
+                            "worker": payload.get("worker"), "acceptor": payload.get("acceptor"),
+                            "goal": spec.get("goal"), "next_action": spec.get("next_action"),
+                            "decision": json.loads(row["decision"]) if row["decision"] else None,
+                            "created_at": row["created_at"], "updated_at": row["updated_at"]})
+            return out
+
     def _expire(self, db: sqlite3.Connection, row: sqlite3.Row, now: float) -> sqlite3.Row:
         if row["status"] in ("claimed", "running") and row["lease_until"] is not None and row["lease_until"] <= now:
             db.execute("UPDATE tasks SET status='recovery_required',claim_token=NULL,updated_at=? WHERE task_id=?",
@@ -839,13 +1051,7 @@ class Workflow:
                 db.commit()
                 return {"claimed": False, "reason": "no_ready_task_for_worker" if task_id is None
                         else "no_ready_task_for_worker_and_task_id", **({"task_id": task_id} if task_id is not None else {})}
-            token = secrets.token_urlsafe(32)
-            until = now + lease_seconds
-            db.execute("UPDATE tasks SET status='claimed',claim_token=?,lease_until=?,claim_generation=claim_generation+1,updated_at=? WHERE task_id=?",
-                       (token, until, now, row["task_id"]))
-            self._append_event(db, row["task_id"], row["package_generation"], "claimed", actor,
-                               {"claim_generation": row["claim_generation"] + 1, "lease_until": until}, now)
-            event_id = self._latest_event_id(db, row["task_id"], "claimed")
+            token, until, event_id = self._record_claim(db, row, actor, lease_seconds, now)
             db.commit()
             return {"claimed": True, "task_id": row["task_id"], "scope_version": row["scope_version"],
                     "claim_token": token, "lease_until": until, "generation": row["claim_generation"] + 1,
@@ -856,6 +1062,16 @@ class Workflow:
             raise
         finally:
             db.close()
+
+    def _record_claim(self, db: sqlite3.Connection, row: sqlite3.Row, actor: str,
+                      lease_seconds: int, now: float) -> tuple[str, float, str]:
+        token = secrets.token_urlsafe(32)
+        until = now + lease_seconds
+        db.execute("UPDATE tasks SET status='claimed',claim_token=?,lease_until=?,claim_generation=claim_generation+1,updated_at=? WHERE task_id=?",
+                   (token, until, now, row["task_id"]))
+        event_id = self._append_event(db, row["task_id"], row["package_generation"], "claimed", actor,
+                                      {"claim_generation": row["claim_generation"] + 1, "lease_until": until}, now)
+        return token, until, event_id
 
     def _owned(self, db: sqlite3.Connection, task_id: str, actor: str, token: str, now: float) -> sqlite3.Row:
         row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
@@ -869,28 +1085,23 @@ class Workflow:
         return row
 
     def start(self, task_id: str, actor: str, token: str) -> dict[str, Any]:
-        db = self._tx()
+        with closing(self._tx()) as db, db:
+            return self._start(db, task_id, actor, token)
+
+    def _start(self, db: sqlite3.Connection, task_id: str, actor: str, token: str) -> dict[str, Any]:
         now = time.time()
-        try:
-            row = self._owned(db, task_id, actor, token, now)
-            auth = self._authorization_result(db, row, "start", actor, token, now)
-            if not auth["allowed"]:
-                raise WorkflowError(auth["reason"])
-            if row["status"] == "running":
-                event_id = self._latest_event_id(db, task_id, "started")
-                db.commit()
-                return {"task_id": task_id, "status": "running", "idempotent": True, "event_id": event_id}
-            if row["status"] != "claimed":
-                raise WorkflowError(f"cannot start from status {row['status']}")
-            db.execute("UPDATE tasks SET status='running',updated_at=? WHERE task_id=?", (now, task_id))
-            event_id = self._append_event(db, task_id, row["package_generation"], "started", actor, {}, now)
-            db.commit()
-            return {"task_id": task_id, "status": "running", "idempotent": False, "event_id": event_id}
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+        row = self._owned(db, task_id, actor, token, now)
+        auth = self._authorization_result(db, row, "start", actor, token, now)
+        if not auth["allowed"]:
+            raise WorkflowError(auth["reason"])
+        if row["status"] == "running":
+            event_id = self._latest_event_id(db, task_id, "started")
+            return {"task_id": task_id, "status": "running", "idempotent": True, "event_id": event_id}
+        if row["status"] != "claimed":
+            raise WorkflowError(f"cannot start from status {row['status']}")
+        db.execute("UPDATE tasks SET status='running',updated_at=? WHERE task_id=?", (now, task_id))
+        event_id = self._append_event(db, task_id, row["package_generation"], "started", actor, {}, now)
+        return {"task_id": task_id, "status": "running", "idempotent": False, "event_id": event_id}
 
     @staticmethod
     def _required_text(value: Any, label: str, limit: int = 4000) -> str:
@@ -1044,7 +1255,7 @@ class Workflow:
             db.close()
 
     def revise(self, task_id: str, actor: str, scope_version: str,
-               package_spec: dict[str, Any]) -> dict[str, Any]:
+               package_spec: dict[str, Any], *, revision_guard=None) -> dict[str, Any]:
         scope_version = self._required_text(scope_version, "scope_version", 200)
         spec = self._package_spec(package_spec)
         db = self._tx()
@@ -1057,6 +1268,8 @@ class Workflow:
                 raise ContractError("only the named acceptor may revise this package")
             if row["status"] != "blocked":
                 raise WorkflowError("revision requires a blocked package")
+            if revision_guard is not None:
+                revision_guard(db, row, now)
             analysis = db.execute("""SELECT payload FROM workflow_events WHERE task_id=? AND package_generation=?
                                      AND kind='owner_analysis' ORDER BY event_seq DESC LIMIT 1""",
                                   (task_id, row["package_generation"])).fetchone()
@@ -1126,55 +1339,96 @@ class Workflow:
     def result(self, task_id: str, actor: str, token: str, value: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(value, dict):
             raise ContractError("result must be a JSON object")
-        db = self._tx()
+        with closing(self._tx()) as db, db:
+            return self._record_result(db, task_id, actor, token, value)
+
+    def _record_result(self, db: sqlite3.Connection, task_id: str, actor: str, token: str,
+                       value: dict[str, Any]) -> dict[str, Any]:
         now = time.time()
-        try:
+        row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        if row is None:
+            raise ContractError("unknown task_id")
+        if row["status"] == "result":
+            if row["worker"] != actor:
+                raise ContractError("only the assigned worker may retry a result")
+            if row["claim_token"] != token:
+                raise WorkflowError("claim token is invalid or superseded")
+        else:
+            row = self._owned(db, task_id, actor, token, now)
+            if row["status"] != "running":
+                raise WorkflowError(f"cannot submit result from status {row['status']}")
+            auth = self._authorization_result(db, row, "report", actor, token, now)
+            if not auth["allowed"]:
+                raise WorkflowError(auth["reason"])
+        if value.get("scope_version") != row["scope_version"]:
+            raise ContractError("result scope_version does not match the claimed package version")
+        clean = self._result_value(row["artifact_root"], value)
+        encoded = canonical(clean)
+        # Same-token retry is idempotent only for byte-equivalent normalized result.
+        if row["status"] == "result":
+            if row["result"] == encoded:
+                event_id = self._latest_event_id(db, task_id, "result")
+                return {"task_id": task_id, "status": "result", "idempotent": True,
+                        "result": clean, "event_id": event_id, "handoff": None}
+            raise ContractError("a different result is already recorded")
+        db.execute("UPDATE tasks SET status='result',result=?,updated_at=? WHERE task_id=?", (encoded, now, task_id))
+        event_id = self._append_event(db, task_id, row["package_generation"], "result", actor,
+                                      {"scope_version": row["scope_version"], "result": clean}, now)
+        message = self._package_handoff_payload(row)
+        message["result"] = clean
+        handoff = self._create_handoff(db, event_id=event_id, task_id=task_id,
+                                       generation=row["package_generation"], scope_version=row["scope_version"],
+                                       recipient=row["acceptor"], kind="result",
+                                       payload=message, now=now)
+        return {"task_id": task_id, "status": "result", "idempotent": False,
+                "result": clean, "event_id": event_id, "handoff": handoff}
+
+    def submit_local_text(self, task_id: str, actor: str, scope_version: str, package_generation: int,
+                          artifact_path: str, content: str, *,
+                          submission_guard: Callable[[sqlite3.Connection, sqlite3.Row], bool | None]) -> dict[str, Any]:
+        """Trusted desktop only. The declared role is not an authenticated worker identity.
+
+        The caller must check its project, original package and explicit opt-in on the locked row,
+        raising or returning False on refusal. The claim stays internal and acceptance remains separate.
+        """
+        if not callable(submission_guard):
+            raise ContractError("a local submission guard is required")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ContractError("task_id must be a non-empty string")
+        if type(package_generation) is not int or package_generation < 1:
+            raise ContractError("package_generation must be a positive integer")
+        if not isinstance(content, str) or not content.strip():
+            raise ContractError("local artifact content must be non-empty text")
+        with self._artifact_transaction() as (db, rollback):
             row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
             if row is None:
                 raise ContractError("unknown task_id")
-            if row["status"] == "result":
-                if row["worker"] != actor:
-                    raise ContractError("only the assigned worker may retry a result")
-                if row["claim_token"] != token:
-                    raise WorkflowError("claim token is invalid or superseded")
-            else:
-                row = self._owned(db, task_id, actor, token, now)
-                if row["status"] != "running":
-                    raise WorkflowError(f"cannot submit result from status {row['status']}")
-                auth = self._authorization_result(db, row, "report", actor, token, now)
-                if not auth["allowed"]:
-                    raise WorkflowError(auth["reason"])
-            if value.get("scope_version") != row["scope_version"]:
-                raise ContractError("result scope_version does not match the claimed package version")
-            clean = self._result_value(row["artifact_root"], value)
-            encoded = canonical(clean)
-            # Same-token retry is idempotent only for byte-equivalent normalized result.
-            if row["status"] == "result":
-                if row["result"] == encoded:
-                    event_id = self._latest_event_id(db, task_id, "result")
-                    db.commit()
-                    return {"task_id": task_id, "status": "result", "idempotent": True,
-                            "result": clean, "event_id": event_id, "handoff": None}
-                raise ContractError("a different result is already recorded")
-            db.execute("UPDATE tasks SET status='result',result=?,updated_at=? WHERE task_id=?", (encoded, now, task_id))
-            event_id = self._append_event(db, task_id, row["package_generation"], "result", actor,
-                                          {"scope_version": row["scope_version"], "result": clean}, now)
-            message = self._package_handoff_payload(row)
-            message["result"] = clean
-            handoff = self._create_handoff(db, event_id=event_id, task_id=task_id,
-                                           generation=row["package_generation"], scope_version=row["scope_version"],
-                                           recipient=row["acceptor"], kind="result",
-                                           payload=message, now=now)
-            db.commit()
-            return {"task_id": task_id, "status": "result", "idempotent": False,
-                    "result": clean, "event_id": event_id, "handoff": handoff}
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+            if submission_guard(db, row) is False:
+                raise WorkflowError("local submission guard refused")
+            if not db.in_transaction:
+                raise WorkflowError("local submission guard ended the transaction")
+            if row["scope_version"] != scope_version or row["package_generation"] != package_generation:
+                raise WorkflowError("local submission is stale for current scope or generation")
+            if actor != row["worker"] or self.same_identity(actor, row["acceptor"]):
+                raise ContractError("local submission requires a worker distinct from the acceptor")
+            now = time.time()
+            auth = self._authorization_result(db, row, "claim", actor, None, now)
+            if not auth["allowed"]:
+                raise WorkflowError(auth["reason"])
+            token, _, _ = self._record_claim(db, row, actor, 900, now)
+            self._start(db, task_id, actor, token)
+            written = self._write_artifact(db, rollback, task_id, actor, token, scope_version,
+                                           package_generation, artifact_path, content)
+            receipt = self._record_result(db, task_id, actor, token, {
+                "scope_version": scope_version, "submission_mode": "local_role",
+                "summary": "本机角色提交文本（身份自报）", "artifacts": [{"path": artifact_path}],
+            })
+            recorded = receipt["result"]["artifacts"][0]
+            if recorded["sha256"] != written["sha256"] or recorded["size"] != written["size"]:
+                raise WorkflowError("artifact changed during local submission")
+            return receipt
 
-    def accept(self, task_id: str, actor: str, decision: str) -> dict[str, Any]:
+    def accept(self, task_id: str, actor: str, decision: str, *, review_guard=None, criterion_checks=None) -> dict[str, Any]:
         if not isinstance(decision, str) or not decision.strip():
             raise ContractError("acceptance decision/reason is required")
         db = self._tx()
@@ -1185,6 +1439,10 @@ class Workflow:
                 raise ContractError("unknown task_id")
             if row["acceptor"] != actor:
                 raise ContractError("only the named acceptor may accept")
+            if row["status"] == "result" and self.same_identity(row["worker"], actor):
+                raise ContractError("worker and acceptor must be distinct identities")
+            if review_guard is not None:
+                review_guard(db, row)
             if row["status"] == "accepted":
                 prior = row["acceptance_decision"]
                 if prior is None:
@@ -1200,8 +1458,10 @@ class Workflow:
             self._verify_entry_requirements(db, row)
             db.execute("UPDATE tasks SET status='accepted',accepted_by=?,accepted_at=?,acceptance_decision=?,updated_at=? WHERE task_id=?",
                        (actor, now, decision, now, task_id))
-            event_id = self._append_event(db, task_id, row["package_generation"], "accepted", actor,
-                                          {"decision": decision, "result": json.loads(row["result"] or "{}")}, now)
+            receipt = {"decision": decision, "result": json.loads(row["result"] or "{}")}
+            if criterion_checks is not None:
+                receipt["criterion_checks"] = criterion_checks
+            event_id = self._append_event(db, task_id, row["package_generation"], "accepted", actor, receipt, now)
             ready = self._ready_dependents(db, task_id, now)
             db.commit()
             return {"task_id": task_id, "status": "accepted", "idempotent": False,
@@ -1214,7 +1474,7 @@ class Workflow:
             db.close()
 
     def reject_result(self, task_id: str, actor: str, reason: str, evidence: str,
-                      next_action: str) -> dict[str, Any]:
+                      next_action: str, *, review_guard=None) -> dict[str, Any]:
         reason = self._required_text(reason, "reason")
         evidence = self._required_text(evidence, "evidence")
         next_action = self._required_text(next_action, "next_action")
@@ -1226,6 +1486,8 @@ class Workflow:
                 raise ContractError("unknown task_id")
             if row["acceptor"] != actor:
                 raise ContractError("only the named acceptor may reject this result")
+            if review_guard is not None:
+                review_guard(db, row)
             if row["status"] != "result":
                 raise WorkflowError("result rejection requires a recorded result")
             result_event_id = self._latest_event_id(db, task_id, "result")
@@ -1336,6 +1598,30 @@ class Workflow:
                 "state": row["state"], "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
                 "receipt": json.loads(row["receipt"]) if row["receipt"] else None}
+
+    def recent_board_handoffs(self, *, recipient: str, state: str, limit: int,
+                              matches: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
+        """Apply the adapter's scope predicate before counting rows. No queue mutation."""
+        if not isinstance(recipient, str) or not recipient.strip() or state not in ("all", "pending"):
+            raise ContractError("invalid board handoff query")
+        if type(limit) is not int or not 1 <= limit <= 500 or not callable(matches):
+            raise ContractError("invalid board handoff filter")
+        # Do not change FIFO order for dispatchers. A recipient can host several
+        # roles, and a role can have several historical sets of allowed tasks.
+        sql = """SELECT * FROM workflow_handoffs
+                 WHERE kind='board_sync' AND recipient=?"""
+        if state == "pending":
+            sql += " AND state='pending'"
+        sql += " ORDER BY updated_at DESC, created_at DESC, rowid DESC"
+        result = []
+        with closing(self._connect()) as db:
+            for raw in db.execute(sql, (recipient,)):
+                row = self._handoff_dict(raw)
+                if matches(row):
+                    result.append(row)
+                    if len(result) == limit:
+                        break
+        return result
 
     def list_handoffs(self, state: str = "pending", recipient: str | None = None,
                       kind: str | None = None, limit: int = 100,
@@ -1896,7 +2182,17 @@ class Workflow:
                                              "decision": row["acceptance_decision"],
                                              "evidence": acceptance_evidence},
                               "package_spec": spec, "legacy": spec is None})
-            return {"tasks": tasks}
+            proposals = []
+            for proposal in db.execute("SELECT * FROM workflow_task_proposals WHERE status='proposed' ORDER BY updated_at DESC,proposal_id LIMIT ?", (limit,)).fetchall():
+                payload = json.loads(proposal["payload"])
+                spec = payload.get("package_spec", {})
+                proposals.append({"proposal_id": proposal["proposal_id"], "status": proposal["status"],
+                                  "proposer": proposal["proposer"], "proposal_type": proposal["proposal_type"],
+                                  "priority": proposal["priority"], "task_id": payload.get("task_id"),
+                                  "worker": payload.get("worker"), "acceptor": payload.get("acceptor"),
+                                  "goal": spec.get("goal"), "next_action": spec.get("next_action"),
+                                  "created_at": proposal["created_at"], "updated_at": proposal["updated_at"]})
+            return {"tasks": tasks, "proposals": proposals}
 
     def prepare_board_publish(self, report_id: str, role: str, thread_id: str,
                               payload: dict[str, Any], task_ids: list[str] | None = None) -> dict[str, Any]:

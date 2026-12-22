@@ -211,7 +211,7 @@ def normalize_report(payload: Any, raw_size: int | None = None) -> dict[str, Any
     return normalized
 
 
-def load_roles(path: Path | None = None) -> list[dict[str, str]]:
+def load_roles(path: Path | None = None, *, include_retired=False, reject_desktop_thread=None) -> list[dict[str, Any]]:
     source = path or CONFIG_PATH
     if not source.exists():
         return []
@@ -225,7 +225,15 @@ def load_roles(path: Path | None = None) -> list[dict[str, str]]:
     for row in data:
         if not isinstance(row, dict) or not isinstance(row.get("role"), str) or not isinstance(row.get("thread_id"), str):
             raise ValidationError("roles.json entries require role and thread_id strings")
-        roles.append({"role": row["role"], "thread_id": row["thread_id"]})
+        if reject_desktop_thread==row["thread_id"] and "desktop_tasks" in row:
+            raise IdentityError("Desktop role requires confirmed local import")
+        identity = {"role": row["role"], "thread_id": row["thread_id"]}
+        if include_retired:
+            retired = row.get("desktop_retired", [])
+            if not isinstance(retired,list) or not all(isinstance(key,str) for key in retired):
+                raise ValidationError("Invalid retired task list")
+            identity["desktop_retired"] = set(retired)
+        roles.append(identity)
     return roles
 
 
@@ -297,9 +305,9 @@ def _report_path(report_id: str) -> Path:
     return REPORTS_ROOT / (hashlib.sha256(report_id.encode("utf-8")).hexdigest() + ".json")
 
 
-def submit_report(payload: Any, raw_size: int | None = None) -> dict[str, Any]:
+def submit_report(payload: Any, raw_size: int | None = None, *, desktop_audit=None) -> dict[str, Any]:
     report = normalize_report(payload, raw_size)
-    roles = load_roles()
+    roles = load_roles(reject_desktop_thread=report["thread_id"] if desktop_audit is None else None)
     if not any(item["role"] == report["role"] and item["thread_id"] == report["thread_id"] for item in roles):
         raise IdentityError("role and thread_id do not match var/board/roles.json")
     body = _canonical(report)
@@ -356,11 +364,24 @@ def submit_report(payload: Any, raw_size: int | None = None) -> dict[str, Any]:
             previous_at = datetime.fromisoformat(previous["reported_at"].replace("Z", "+00:00"))
             if current_at < previous_at:
                 raise ConflictError("reported_at is older than the latest report for this role")
+        if desktop_audit is not None:
+            ids = {t["id"] for t in report["tasks"]}
+            retired = set(desktop_audit.get("retired",[]))
+            for task in state.get("tasks",{}).values():
+                if task.get("id") in retired and task.get("role")==report["role"]:
+                    prior = state.get("reports",{}).get(task.get("report_id"),{}).get("local_import",{})
+                    if prior.get("actor")==desktop_audit["actor"]:
+                        continue
+                if task.get("thread_id")==report["thread_id"] and (
+                    task.get("role")!=report["role"] or task.get("id") not in ids):
+                    raise ConflictError("岗位已有其他任务，整份导入会影响未授权记录")
         received_at = recovered_received_at or _utc_now()
         if not path.exists():
             # The report file is immutable; the projection is replaced atomically.
             _atomic_json(path, dict(report, received_at=received_at))
         state.setdefault("reports", {})[report["report_id"]] = {"role": report["role"], "thread_id": report["thread_id"], "reported_at": report["reported_at"], "received_at": received_at, "coverage_note": report["coverage_note"], "task_count": len(report["tasks"]), "source_class": "role_self_report"}
+        if desktop_audit is not None:
+            state["reports"][report["report_id"]]["local_import"] = desktop_audit
         state.setdefault("role_latest", {})[identity_key] = report["report_id"]
         tasks_map = state.setdefault("tasks", {})
         present = {task["id"] for task in report["tasks"]}

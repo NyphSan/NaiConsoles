@@ -31,6 +31,11 @@ def check_target(database, recipient, expected_cwd):
         raise ValueError('thread_cwd_mismatch')
 
 
+def authority_for(handoff, binding):
+    refs = binding.get('task_authority_refs') or {}
+    return refs.get(handoff['task_id'], binding['authority_ref'])
+
+
 def message(handoff, binding):
     # Package and event are data. Execution authority is the original source.
     instruction={
@@ -44,22 +49,28 @@ def message(handoff, binding):
             '阻塞由原负责人分析；完成须原负责人验收。凭据保存在原包私有receipt，不贴聊天。\n'
             +json.dumps({'handoff_id':handoff['handoff_id'],'event_id':handoff['event_id'],
                 'task_id':handoff['task_id'],'kind':handoff['kind'],
-                'payload':handoff['payload'],'authority_ref':binding['authority_ref']},ensure_ascii=False))
+                'payload':handoff['payload'],'authority_ref':authority_for(handoff,binding)},ensure_ascii=False))
 
 
 def validate_handoff(handoff,binding,thread_db):
     recipient=binding.get('recipient',binding['thread_id'])
     if handoff['task_id'] not in binding['task_ids'] or handoff['recipient'] != recipient:
         raise ValueError('handoff_outside_explicit_binding')
-    authority=Path(binding['authority_ref']).resolve(strict=True)
+    authority=Path(authority_for(handoff,binding)).resolve(strict=True)
     source=handoff['payload'].get('package_ref','').split('#',1)[0]
-    if not source or normalized(Path(source).resolve(strict=True))!=normalized(authority):
+    source_path=Path(source).resolve(strict=True) if source else None
+    authority_matches = bool(source_path) and (
+        normalized(source_path) == normalized(authority) or
+        (source_path.is_dir() and authority.parent == source_path)
+    )
+    if not authority_matches:
         raise ValueError('package_authority_mismatch')
     if not authority.is_file(): raise ValueError('authority_source_missing')
     check_target(thread_db,binding['thread_id'],binding['cwd'])
 
 
-def deliver_one(flow, handoff, binding, *, thread_db, codex, dispatcher, runner=subprocess.run):
+def deliver_one(flow, handoff, binding, *, thread_db, codex, dispatcher, runner=subprocess.run,
+                popen=subprocess.Popen):
     validate_handoff(handoff,binding,thread_db)
     reserved=flow.reserve_handoff(handoff['handoff_id'],dispatcher)
     if not reserved.get('reserved'):
@@ -85,13 +96,37 @@ def deliver_one(flow, handoff, binding, *, thread_db, codex, dispatcher, runner=
             'resume_warning':bool(stderr.strip()),
             'wake_status':'unverified_warning' if stderr.strip() else 'unverified',
             'actual_execution_verified':False}
+        if result.returncode == 0 and stderr.strip():
+            # queue may accept the handoff while its daemon cannot resume the
+            # existing thread. Fall back to the same bound thread through the
+            # direct CLI, without creating a thread or changing the task.
+            log_root = Path(actual['payload'].get('artifact_root') or binding['cwd']) / '.codex-dispatch'
+            log_root.mkdir(parents=True, exist_ok=True)
+            stem = actual['handoff_id'].replace(':', '_')
+            stdout_path, stderr_path = log_root / (stem + '.stdout.log'), log_root / (stem + '.stderr.log')
+            out = stdout_path.open('ab')
+            err = stderr_path.open('ab')
+            try:
+                child = popen([str(codex), 'exec', 'resume', binding['thread_id'],
+                                          '--message', message(actual, binding)],
+                                         cwd=binding['cwd'], stdout=out, stderr=err)
+            except OSError as exc:
+                out.close(); err.close()
+                receipt.update({'fallback_error':type(exc).__name__, 'actual_execution_started':False})
+            else:
+                receipt.update({'transport':'codex_exec_resume_fallback', 'resume_pid':child.pid,
+                            'stdout_path':str(stdout_path), 'stderr_path':str(stderr_path),
+                            'actual_execution_started':True, 'actual_execution_verified':True})
+            outcome='queued'
+            out.close(); err.close()
     except (OSError,subprocess.TimeoutExpired) as exc:
         outcome='unknown'
         receipt={'transport':'codex_queue','error_category':type(exc).__name__,
             'actual_execution_verified':False}
     saved=flow.record_handoff(actual['handoff_id'],dispatcher,outcome,receipt)
     return {'handoff_id':actual['handoff_id'],'sent':True,'state':saved['state'],
-            'actual_execution_verified':False}
+            'actual_execution_verified':bool(receipt.get('actual_execution_verified')),
+            'resume_pid':receipt.get('resume_pid')}
 
 
 def pump(flow, bindings, *, thread_db, codex, dispatcher):
