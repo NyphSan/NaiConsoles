@@ -71,6 +71,54 @@ def _read_bindings(path: Path) -> list[dict[str, Any]]:
     return out
 
 
+def add_binding(path: Path, role: str, thread_id: str,
+                tasks: list[dict[str, str]], *, expected_worker: str | None = None,
+                expected_acceptor: str | None = None) -> list[dict[str, Any]]:
+    """Add one explicit role/thread binding with an atomic, validated write."""
+    current = _read_bindings(path)
+    role, thread_id = role.strip(), thread_id.strip()
+    if not role or not thread_id:
+        raise BoardSyncError("board_role_thread_required")
+    if any(item["role"] == role and item["thread_id"] == thread_id for item in current):
+        raise BoardSyncError("board_binding_duplicate")
+    if not isinstance(tasks, list) or not tasks:
+        raise BoardSyncError("board_tasks_invalid")
+    checked: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for task in tasks:
+        if not isinstance(task, dict) or set(task) != {"task_id", "worker", "acceptor"}:
+            raise BoardSyncError("board_task_invalid_shape")
+        values: dict[str, str] = {}
+        for field in ("task_id", "worker", "acceptor"):
+            value = task[field]
+            if not isinstance(value, str) or not value.strip() or len(value) > 256:
+                raise BoardSyncError(f"board_{field}_invalid")
+            values[field] = value.strip()
+        if values["task_id"] in seen or values["worker"] == values["acceptor"]:
+            raise BoardSyncError("board_task_duplicate_or_identity_invalid")
+        if expected_worker is not None and values["worker"] != expected_worker:
+            raise BoardSyncError("board_worker_mismatch")
+        if expected_acceptor is not None and values["acceptor"] != expected_acceptor:
+            raise BoardSyncError("board_acceptor_mismatch")
+        seen.add(values["task_id"])
+        checked.append(values)
+    updated = current + [{"role": role, "thread_id": thread_id, "tasks": checked}]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent), text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump({"schema_version": 1, "bindings": updated}, handle,
+                      ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return updated
+
+
 def append_binding_tasks(path: Path, role: str, thread_id: str,
                          tasks: list[dict[str, str]], *,
                          expected_worker: str | None = None,

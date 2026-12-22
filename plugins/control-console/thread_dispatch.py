@@ -25,7 +25,7 @@ def _read(path: Path) -> list[dict[str, Any]]:
     for row in value:
         required = {"thread_id", "cwd", "task_ids", "authority_ref"}
         if not isinstance(row, dict) or not required.issubset(row) \
-                or set(row) - required - {"recipient"}:
+                or set(row) - required - {"recipient", "task_authority_refs"}:
             raise DispatchError("dispatch_binding_invalid_shape")
         if any(not isinstance(row[key], str) or not row[key].strip() for key in ("thread_id", "cwd", "authority_ref")):
             raise DispatchError("dispatch_binding_invalid_value")
@@ -38,6 +38,15 @@ def _read(path: Path) -> list[dict[str, Any]]:
             raise DispatchError("dispatch_task_ids_invalid")
         if recipient in seen:
             raise DispatchError("dispatch_recipient_duplicate")
+        authority_refs = row.get("task_authority_refs")
+        if authority_refs is not None:
+            if not isinstance(authority_refs, dict) or any(
+                    not isinstance(k, str) or not k.strip() or
+                    not isinstance(v, str) or not v.strip()
+                    for k, v in authority_refs.items()):
+                raise DispatchError("dispatch_task_authority_refs_invalid")
+            if set(authority_refs) - set(ids):
+                raise DispatchError("dispatch_task_authority_refs_unknown_task")
         seen.add(recipient)
         out.append({**row, "recipient": recipient})
     return out

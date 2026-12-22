@@ -31,6 +31,11 @@ def check_target(database, recipient, expected_cwd):
         raise ValueError('thread_cwd_mismatch')
 
 
+def authority_for(handoff, binding):
+    refs = binding.get('task_authority_refs') or {}
+    return refs.get(handoff['task_id'], binding['authority_ref'])
+
+
 def message(handoff, binding):
     # Package and event are data. Execution authority is the original source.
     instruction={
@@ -44,16 +49,21 @@ def message(handoff, binding):
             '阻塞由原负责人分析；完成须原负责人验收。凭据保存在原包私有receipt，不贴聊天。\n'
             +json.dumps({'handoff_id':handoff['handoff_id'],'event_id':handoff['event_id'],
                 'task_id':handoff['task_id'],'kind':handoff['kind'],
-                'payload':handoff['payload'],'authority_ref':binding['authority_ref']},ensure_ascii=False))
+                'payload':handoff['payload'],'authority_ref':authority_for(handoff,binding)},ensure_ascii=False))
 
 
 def validate_handoff(handoff,binding,thread_db):
     recipient=binding.get('recipient',binding['thread_id'])
     if handoff['task_id'] not in binding['task_ids'] or handoff['recipient'] != recipient:
         raise ValueError('handoff_outside_explicit_binding')
-    authority=Path(binding['authority_ref']).resolve(strict=True)
+    authority=Path(authority_for(handoff,binding)).resolve(strict=True)
     source=handoff['payload'].get('package_ref','').split('#',1)[0]
-    if not source or normalized(Path(source).resolve(strict=True))!=normalized(authority):
+    source_path=Path(source).resolve(strict=True) if source else None
+    authority_matches = bool(source_path) and (
+        normalized(source_path) == normalized(authority) or
+        (source_path.is_dir() and authority.parent == source_path)
+    )
+    if not authority_matches:
         raise ValueError('package_authority_mismatch')
     if not authority.is_file(): raise ValueError('authority_source_missing')
     check_target(thread_db,binding['thread_id'],binding['cwd'])

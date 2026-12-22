@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any, Callable
 
+import board_sync as board_sync_module
 from board_sync import BoardSync, BoardSyncError
 from board_readback import BoardReadback
 from thread_dispatch import DispatchError, ThreadDispatch
@@ -427,6 +428,59 @@ class ControlConsole:
         except BoardSyncError:
             return {"considered": 0, "results": [], "state": "configuration_error"}
 
+    def _board_binding_update(self, args: dict[str, Any], *, append: bool) -> dict[str, Any]:
+        """Validate task identity against SQLite before changing the explicit allowlist."""
+        actor = self._string(args["actor"], "actor", max_len=200)
+        role = self._string(args["role"], "role", max_len=120)
+        thread_id = self._string(args["thread_id"], "thread_id", max_len=128)
+        raw_tasks = args.get("tasks")
+        if not isinstance(raw_tasks, list) or not raw_tasks or len(raw_tasks) > 100:
+            raise SafeInputError("tasks_invalid")
+        tasks: list[dict[str, str]] = []
+        for item in raw_tasks:
+            if not isinstance(item, dict) or set(item) != {"task_id", "worker", "acceptor"}:
+                raise SafeInputError("task_invalid_shape")
+            checked = {
+                key: self._string(item[key], key, max_len=256)
+                for key in ("task_id", "worker", "acceptor")
+            }
+            tasks.append(checked)
+        ids = [item["task_id"] for item in tasks]
+        if len(ids) != len(set(ids)):
+            raise SafeInputError("task_ids_duplicate")
+        rows = self.workflow.list_board(task_ids=ids).get("tasks", [])
+        by_id = {row.get("task_id"): row for row in rows if isinstance(row, dict)}
+        if len(by_id) != len(ids):
+            raise SafeInputError("task_not_found")
+        for item in tasks:
+            row = by_id[item["task_id"]]
+            if row.get("worker") != item["worker"] or row.get("acceptor") != item["acceptor"]:
+                raise SafeInputError("task_identity_mismatch")
+        existing = self.board_sync.configured_bindings()
+        existing_ids = {item["task_id"] for binding in existing for item in binding["tasks"]}
+        if existing_ids.intersection(ids):
+            raise SafeInputError("task_already_bound")
+        try:
+            if append:
+                updated = board_sync_module.append_binding_tasks(
+                    self.board_bindings_path, role, thread_id, tasks,
+                    expected_worker=tasks[0]["worker"], expected_acceptor=tasks[0]["acceptor"])
+            else:
+                updated = board_sync_module.add_binding(
+                    self.board_bindings_path, role, thread_id, tasks,
+                    expected_worker=tasks[0]["worker"], expected_acceptor=tasks[0]["acceptor"])
+        except BoardSyncError as exc:
+            return {"state": "configuration_error", "reason": str(exc), "actor": actor}
+        return {"state": "configured", "actor": actor, "role": role,
+                "thread_id": thread_id, "task_ids": ids,
+                "binding_count": len(updated)}
+
+    def board_binding_add(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._board_binding_update(args, append=False)
+
+    def board_binding_append(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._board_binding_update(args, append=True)
+
     def board_reconcile(self, args: dict[str, Any]) -> dict[str, Any]:
         receipt = args.get("receipt")
         if receipt is not None and not isinstance(receipt, (dict, str)):
@@ -644,6 +698,10 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["get", "set"], "default": "get"}, "enabled": {"type": "boolean"}, "interval_seconds": {"type": "integer", "minimum": 60, "maximum": 86400}, "actor": {"type": "string", "minLength": 1}}, "additionalProperties": False}},
     {"name": "heartbeat_tick", "description": "按当前策略读取完整任务看板；有可执行任务时向全部已绑定岗位派送，空看板才返回optimization_review。",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "workflow_board_binding_add", "description": "在现有看板投影外显式添加一个经过任务身份核对的岗位绑定；只改绑定白名单，不改任务状态。",
+     "inputSchema": {"type": "object", "properties": {"actor": {"type": "string", "minLength": 1}, "role": {"type": "string", "minLength": 1}, "thread_id": {"type": "string", "minLength": 1}, "tasks": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "worker": {"type": "string", "minLength": 1}, "acceptor": {"type": "string", "minLength": 1}}, "required": ["task_id", "worker", "acceptor"], "additionalProperties": False}}}, "required": ["actor", "role", "thread_id", "tasks"], "additionalProperties": False}},
+    {"name": "workflow_board_binding_append", "description": "向已有岗位绑定追加经过任务身份核对的任务；不创建缺失岗位、不改任务状态。",
+     "inputSchema": {"type": "object", "properties": {"actor": {"type": "string", "minLength": 1}, "role": {"type": "string", "minLength": 1}, "thread_id": {"type": "string", "minLength": 1}, "tasks": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object", "properties": {"task_id": {"type": "string", "minLength": 1}, "worker": {"type": "string", "minLength": 1}, "acceptor": {"type": "string", "minLength": 1}}, "required": ["task_id", "worker", "acceptor"], "additionalProperties": False}}}, "required": ["actor", "role", "thread_id", "tasks"], "additionalProperties": False}},
     {"name": "workflow_submit", "description": "提交一个位于项目授权根内的工作包元数据。Actor是本地断言，不是认证。",
      "inputSchema": {"type": "object", "properties": {"contract": {"type": "object", "properties": {
          "task_id": {"type": "string", "minLength": 1}, "scope_version": {"type": "string", "minLength": 1},
@@ -802,6 +860,8 @@ HANDLERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], set[str], 
     "workflow_board_overview": (ControlConsole.board_overview, {"task_ids"}, {"task_ids"}),
     "workflow_board_readback": (ControlConsole.board_readback_result, {"task_ids"}, set()),
     "workflow_board_flush": (ControlConsole.board_flush, {"limit", "task_ids"}, set()),
+    "workflow_board_binding_add": (ControlConsole.board_binding_add, {"actor", "role", "thread_id", "tasks"}, {"actor", "role", "thread_id", "tasks"}),
+    "workflow_board_binding_append": (ControlConsole.board_binding_append, {"actor", "role", "thread_id", "tasks"}, {"actor", "role", "thread_id", "tasks"}),
     "workflow_board_reconcile": (ControlConsole.board_reconcile, {"handoff_id", "owner", "outcome", "receipt", "evidence"}, {"handoff_id", "owner", "outcome", "evidence"}),
     "workflow_dispatch_flush": (ControlConsole.dispatch_flush, {"actor"}, {"actor"}),
     "workflow_board_list": (lambda self, args: self.workflow.list_board(task_ids=args.get("task_ids"), limit=args.get("limit", 100)), {"task_ids", "limit"}, set()),
