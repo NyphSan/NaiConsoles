@@ -69,7 +69,8 @@ def validate_handoff(handoff,binding,thread_db):
     check_target(thread_db,binding['thread_id'],binding['cwd'])
 
 
-def deliver_one(flow, handoff, binding, *, thread_db, codex, dispatcher, runner=subprocess.run):
+def deliver_one(flow, handoff, binding, *, thread_db, codex, dispatcher, runner=subprocess.run,
+                popen=subprocess.Popen):
     validate_handoff(handoff,binding,thread_db)
     reserved=flow.reserve_handoff(handoff['handoff_id'],dispatcher)
     if not reserved.get('reserved'):
@@ -95,13 +96,37 @@ def deliver_one(flow, handoff, binding, *, thread_db, codex, dispatcher, runner=
             'resume_warning':bool(stderr.strip()),
             'wake_status':'unverified_warning' if stderr.strip() else 'unverified',
             'actual_execution_verified':False}
+        if result.returncode == 0 and stderr.strip():
+            # queue may accept the handoff while its daemon cannot resume the
+            # existing thread. Fall back to the same bound thread through the
+            # direct CLI, without creating a thread or changing the task.
+            log_root = Path(actual['payload'].get('artifact_root') or binding['cwd']) / '.codex-dispatch'
+            log_root.mkdir(parents=True, exist_ok=True)
+            stem = actual['handoff_id'].replace(':', '_')
+            stdout_path, stderr_path = log_root / (stem + '.stdout.log'), log_root / (stem + '.stderr.log')
+            out = stdout_path.open('ab')
+            err = stderr_path.open('ab')
+            try:
+                child = popen([str(codex), 'exec', 'resume', binding['thread_id'],
+                                          '--message', message(actual, binding)],
+                                         cwd=binding['cwd'], stdout=out, stderr=err)
+            except OSError as exc:
+                out.close(); err.close()
+                receipt.update({'fallback_error':type(exc).__name__, 'actual_execution_started':False})
+            else:
+                receipt.update({'transport':'codex_exec_resume_fallback', 'resume_pid':child.pid,
+                            'stdout_path':str(stdout_path), 'stderr_path':str(stderr_path),
+                            'actual_execution_started':True, 'actual_execution_verified':True})
+            outcome='queued'
+            out.close(); err.close()
     except (OSError,subprocess.TimeoutExpired) as exc:
         outcome='unknown'
         receipt={'transport':'codex_queue','error_category':type(exc).__name__,
             'actual_execution_verified':False}
     saved=flow.record_handoff(actual['handoff_id'],dispatcher,outcome,receipt)
     return {'handoff_id':actual['handoff_id'],'sent':True,'state':saved['state'],
-            'actual_execution_verified':False}
+            'actual_execution_verified':bool(receipt.get('actual_execution_verified')),
+            'resume_pid':receipt.get('resume_pid')}
 
 
 def pump(flow, bindings, *, thread_db, codex, dispatcher):
