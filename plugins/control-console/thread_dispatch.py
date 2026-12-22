@@ -124,10 +124,23 @@ class ThreadDispatch:
                 }
                 failures.append(failure)
                 result.append(failure)
-            except Exception:
+            except (ValueError, KeyError, OSError) as exc:
+                reason = str(exc).strip() or type(exc).__name__
+                failure = {
+                    "state": "configuration_error",
+                    "reason": reason,
+                    "reason_category": type(exc).__name__,
+                    "thread_id": binding["thread_id"],
+                    "recipient": binding["recipient"],
+                    "task_ids": list(binding["task_ids"]),
+                }
+                failures.append(failure)
+                result.append(failure)
+            except Exception as exc:
                 failure = {
                     "state": "unavailable",
                     "reason": "dispatch_binding_failed",
+                    "reason_category": type(exc).__name__,
                     "thread_id": binding["thread_id"],
                     "recipient": binding["recipient"],
                     "task_ids": list(binding["task_ids"]),

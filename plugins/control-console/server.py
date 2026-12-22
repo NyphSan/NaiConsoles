@@ -19,6 +19,22 @@ MAX_LINE_BYTES = 1_048_576
 MAX_TEXT = 4096
 
 
+def _unbound_executable_task_ids(tasks: Any, bound_task_ids: set[str], executable_statuses, is_maintenance_task=None) -> list[str]:
+    """Return executable board rows that have no explicit dispatch binding."""
+    if not isinstance(tasks, list):
+        return []
+    is_maintenance_task = is_maintenance_task or (lambda _task: False)
+    return [
+        task["task_id"]
+        for task in tasks
+        if isinstance(task, dict)
+        and task.get("status") in executable_statuses
+        and isinstance(task.get("task_id"), str)
+        and task["task_id"] not in bound_task_ids
+        and not is_maintenance_task(task)
+    ]
+
+
 def _load_module(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
@@ -562,11 +578,28 @@ class ControlConsole:
                     "reason": str(exc),
                 }
                 bound_task_ids = set()
+            eligible_unbound = _unbound_executable_task_ids(
+                tasks, bound_task_ids, getattr(module, "EXECUTABLE_STATUSES", {"submitted"}),
+                getattr(module, "_is_heartbeat_maintenance_task", None)
+            )
             decision = module.choose_tick_action(
                 policy, tasks if isinstance(tasks, list) else [],
                 available_task_ids=bound_task_ids,
             )
-            if decision.get("action") == "optimization_review" and proposals:
+            if eligible_unbound and decision.get("action") == "board_tasks":
+                decision = {
+                    **decision,
+                    "unbound_task_ids": eligible_unbound[:100],
+                    "unbound_count": len(eligible_unbound),
+                }
+            elif policy.enabled and eligible_unbound:
+                decision = {
+                    "action": "binding_review",
+                    "reason": "eligible_tasks_unbound",
+                    "task_ids": eligible_unbound[:100],
+                    "count": len(eligible_unbound),
+                }
+            elif decision.get("action") == "optimization_review" and proposals:
                 decision = {"action": "proposal_review", "reason": "role_proposals_waiting_for_owner",
                             "proposal_ids": [item["proposal_id"] for item in proposals],
                             "count": len(proposals)}

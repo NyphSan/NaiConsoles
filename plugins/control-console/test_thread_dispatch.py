@@ -31,6 +31,17 @@ def make_console(root, workflow, dispatch):
 
 
 class ThreadDispatchIntegrationTests(unittest.TestCase):
+    def test_unbound_submitted_task_is_visible_as_binding_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dispatch = ThreadDispatch(root)
+            workflow = FakeWorkflow([{"task_id": "TASK-A", "status": "submitted"}])
+            save_policy(root, enabled=True, actor="test-owner")
+            heartbeat = make_console(root, workflow, dispatch).heartbeat_tick({})
+            self.assertEqual(heartbeat["decision"]["action"], "binding_review")
+            self.assertEqual(heartbeat["decision"]["reason"], "eligible_tasks_unbound")
+            self.assertEqual(heartbeat["decision"]["task_ids"], ["TASK-A"])
+
     def test_missing_bindings_are_unconfigured_in_dispatch_and_heartbeat(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -95,6 +106,7 @@ class ThreadDispatchIntegrationTests(unittest.TestCase):
             self.assertEqual(result["results"][1], {
                 "state": "unavailable",
                 "reason": "dispatch_binding_failed",
+                "reason_category": "RuntimeError",
                 "thread_id": "B",
                 "recipient": "B",
                 "task_ids": ["TASK-B"],
@@ -104,6 +116,36 @@ class ThreadDispatchIntegrationTests(unittest.TestCase):
             heartbeat = make_console(root, workflow, dispatch).heartbeat_tick({})
             self.assertEqual(heartbeat["dispatch"]["state"], "partial")
             self.assertEqual(heartbeat["dispatch"]["results"][1]["recipient"], "B")
+
+    def test_concrete_binding_gate_is_visible(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            authority = root / "authority.md"
+            authority.write_text("test authority\n", encoding="utf-8")
+            codex = root / "codex.exe"
+            codex.write_text("placeholder\n", encoding="utf-8")
+            thread_db = root / "threads.sqlite"
+            thread_db.write_bytes(b"placeholder")
+            dispatcher_source = root / "workflow_dispatch.py"
+            dispatcher_source.write_text("# fake dispatcher source\n", encoding="utf-8")
+            bindings_path = root / "var" / "config" / "dispatch-bindings.json"
+            bindings_path.parent.mkdir(parents=True)
+            bindings_path.write_text(json.dumps([{
+                "thread_id": "A", "recipient": "A", "cwd": str(root),
+                "task_ids": ["TASK-A"], "authority_ref": str(authority),
+            }]), encoding="utf-8")
+
+            def pump(workflow, bindings, **kwargs):
+                raise ValueError("thread_missing_or_archived")
+
+            dispatch = ThreadDispatch(root, pump=pump, codex_path=codex,
+                                     thread_db=thread_db, bindings_path=bindings_path)
+            dispatch.dispatch_path = dispatcher_source
+            result = dispatch.dispatch_pending(
+                FakeWorkflow([{"task_id": "TASK-A", "status": "submitted"}]), "heartbeat")
+            self.assertEqual(result["state"], "configuration_error")
+            self.assertEqual(result["results"][0]["reason"], "thread_missing_or_archived")
+            self.assertEqual(result["results"][0]["reason_category"], "ValueError")
 
 
 if __name__ == "__main__":
